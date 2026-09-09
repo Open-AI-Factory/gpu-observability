@@ -52,7 +52,7 @@ class NodeCache:
                 if not isinstance(uid, str) or not node["metadata"].get("name"):
                     raise ValueError("invalid node metadata")
                 nodes[uid] = node
-            if len(nodes) > settings.TSDB_MAX_SERIES:
+            if len(nodes) > settings.KUBE_MAX_NODES:
                 raise ValueError("node cache limit")
             next_cursor = body["metadata"].get("continue", "")
             if not next_cursor:
@@ -75,7 +75,7 @@ class NodeCache:
         if not isinstance(version, str) or (kind != "BOOKMARK" and not isinstance(metadata.get("uid"), str)):
             raise ValueError("invalid watch metadata")
         if kind in {"ADDED", "MODIFIED"}:
-            if not isinstance(metadata.get("name"), str) or (metadata["uid"] not in self.nodes and len(self.nodes) >= settings.TSDB_MAX_SERIES):
+            if not isinstance(metadata.get("name"), str) or (metadata["uid"] not in self.nodes and len(self.nodes) >= settings.KUBE_MAX_NODES):
                 raise ValueError("invalid node or cache limit")
             self.nodes[metadata["uid"]] = obj
         elif kind == "DELETED":

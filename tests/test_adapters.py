@@ -140,3 +140,25 @@ def test_node_watch_task_cancels_and_closes_stream(monkeypatch):
             await cache.stop()
             assert cache.task.cancelled() and closed.is_set()
     asyncio.run(run())
+
+
+def test_node_limit_is_independent_and_failed_relist_preserves_cache(monkeypatch):
+    monkeypatch.setattr(settings, "TSDB_MAX_SERIES", 1)
+    monkeypatch.setattr(settings, "KUBE_MAX_NODES", 2)
+    async def run():
+        payload = {"metadata": {"resourceVersion": "10"}, "items": [
+            {"metadata": {"uid": str(i), "name": f"node-{i}"}} for i in range(2)
+        ]}
+        async with httpx.AsyncClient(base_url="https://kube.example/", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=payload))) as client:
+            cache = NodeCache(client)
+            await cache.relist()
+            assert len(cache.nodes) == 2
+            event = {"type": "ADDED", "object": {"metadata": {"uid": "2", "name": "node-2", "resourceVersion": "11"}}}
+            with pytest.raises(ValueError, match="cache limit"):
+                cache.apply_event(event)
+            assert len(cache.nodes) == 2 and cache.version == "10"
+            payload["items"].append(event["object"])
+            with pytest.raises(ValueError, match="node cache limit"):
+                await cache.relist()
+            assert len(cache.nodes) == 2 and cache.version == "10"
+    asyncio.run(run())

@@ -156,7 +156,7 @@ class GPUService:
             node_labels = node.get("metadata", {}).get("labels", {})
             instances = sorted({instance_id(label) for label in labels if instance_id(label)})
             capability = settings.NODE_CAPABILITY_PROFILES.get(node_name, node_labels.get(settings.KUBE_CAPABILITY_LABEL, "unmeasured" if instances else "full_gpu"))
-            if capability not in {"full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured"}:
+            if capability not in settings.CAPABILITY_PROFILES:
                 capability = "unmeasured"
             metrics = normalize(snapshot.rows("dcgm"), snapshot.rows("timestamps"), catalog, gpu, capability)
             memory = {r["standard_name"]: r["value"] for r in metrics if r["entity_scope"] == "physical_gpu" and r["availability"] == "available"}

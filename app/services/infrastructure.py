@@ -119,7 +119,7 @@ def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
         profiles = sorted({gpu["capability_profile"] for gpu in devices[name]})
         override = settings.NODE_CAPABILITY_PROFILES.get(name) or (watch or {}).get("metadata", {}).get("labels", {}).get(settings.KUBE_CAPABILITY_LABEL)
         profile = override or (profiles[0] if len(profiles) == 1 else "unmeasured")
-        if profile not in {"full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured"}:
+        if profile not in settings.CAPABILITY_PROFILES:
             profile = "unmeasured"
         vendors = {gpu["gpu_vendor"] for gpu in devices[name]}
         for resource in {*gpu_resources, *watched_gpu}:

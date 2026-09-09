@@ -5,6 +5,7 @@ import json
 
 from fastapi import APIRouter, Request, Response
 
+from app import settings
 from app.adapters.catalog import load_catalog
 
 from app.schemas.envelope import QUALITY_STATUS, Envelope, envelope
@@ -27,7 +28,6 @@ MISSING_REASON = (
 AVAILABILITY = ("available", "degraded", "absent")
 IDENTITY_STATUS = ("EXACT", "DERIVED", "IDENTITY_AMBIGUOUS", "RELATION_MISSING", "SIGNAL_MISSING", "NOT_APPLICABLE", "UNSUPPORTED")
 IDENTITY_SOURCE = ("issued", "derived_owner_name", "derived_pod_name", "fallback_pod_uid", "fallback_owner_uid", "dcgm_uuid", "kubernetes_uid", "ksm_node_name", "absent")
-CAPABILITY_PROFILE = ("full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured")
 WORKLOAD_STATUS = ("Pending", "Scheduled", "Initializing", "Running", "Profiling", "ResourceWait", "Completed", "Failed", "Stopped", "Evicted")
 WORKLOAD_REASON = ("ImagePullBackOff", "CrashLoopBackOff", "GPUUnavailable", "InsufficientGPU", "OOMKilled", "CUDAError", "NCCLError", "XIDError", "Preempted", "NodeNotReady", "UserStopped")
 
@@ -65,9 +65,9 @@ def reason_codes(request: Request, response: Response):
 @router.get("/capability-profiles", response_model=Envelope)
 def capability_profiles(request: Request, response: Response):
     rows = load_catalog()
-    return cached_catalog({"capability_profile": CAPABILITY_PROFILE, "profiles": [
+    return cached_catalog({"capability_profile": settings.CAPABILITY_PROFILES, "profiles": [
         {"name": profile, "metrics": {row.standard_name: row.availability_by_capability_profile[profile].model_dump() for row in rows if profile in row.availability_by_capability_profile}}
-        for profile in CAPABILITY_PROFILE
+        for profile in settings.CAPABILITY_PROFILES
     ]}, request, response)
 
 
