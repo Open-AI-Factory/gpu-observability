@@ -85,7 +85,7 @@ class TSDB:
 
     async def query(self, expression: str, at: float | None = None) -> QueryResult:
         check_query(expression)
-        params = {"query": expression, "timeout": f"{settings.BACKEND_TIMEOUT_SECONDS}s"}
+        params = {"query": expression, "timeout": settings.BACKEND_TIMEOUT_SECONDS}
         if at is not None:
             params["time"] = at
         return await self._get("query", params)
@@ -99,7 +99,7 @@ class TSDB:
         effective = max(step or source_collect_interval, source_collect_interval)
         if int((end - start) / effective) + 1 > settings.TSDB_MAX_POINTS:
             raise ApiError(429, "SERIES_LIMIT_EXCEEDED", "requested range exceeds point limit", headers={"Retry-After": "30"})
-        result = await self._get("query_range", {"query": expression, "start": start, "end": end, "step": effective, "timeout": f"{settings.BACKEND_TIMEOUT_SECONDS}s"})
+        result = await self._get("query_range", {"query": expression, "start": start, "end": end, "step": effective, "timeout": settings.BACKEND_TIMEOUT_SECONDS})
         result.step = effective
         if step is not None and step < effective:
             result.reason_codes.append("STEP_CLAMPED")

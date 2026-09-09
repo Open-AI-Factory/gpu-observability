@@ -11,7 +11,8 @@ from app.adapters.tsdb import TSDB, check_query, selector
 from app.schemas.errors import ApiError
 
 
-def test_tsdb_clamps_step_and_preserves_zero_and_missing():
+def test_tsdb_clamps_step_and_preserves_zero_and_missing(monkeypatch):
+    monkeypatch.setattr(settings, "BACKEND_TIMEOUT_SECONDS", 5.25)
     requests = []
 
     def respond(request):
@@ -26,6 +27,7 @@ def test_tsdb_clamps_step_and_preserves_zero_and_missing():
             assert result.data["result"][0]["values"] == [[1000, "0"], [1030, "NaN"]]
     asyncio.run(run())
     assert requests[0].url.params["step"] == "30"
+    assert requests[0].url.params["timeout"] == "5.25"  # Prometheus rejects fractional unit literals such as 5.25s.
 
 
 @pytest.mark.parametrize("query", ["a or vector(0)", "a OR on() vector(0.0)", "coalesce(a, 0)", "a or vector(-0e+1)"])
