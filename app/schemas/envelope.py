@@ -1,13 +1,22 @@
 """Common response envelope: {schema_version, data, quality, meta, links} and error body."""
 
 from datetime import datetime, timezone
-from typing import Any, Generic, TypeVar
+import re
+from typing import Annotated, Any, Generic, Literal, TypeVar
 from uuid import uuid4
 
 from fastapi import Request
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, Field
 
 from app.settings import SCHEMA_VERSION
+
+def rfc3339_value(value):
+    if isinstance(value, datetime) or isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})", value):
+        return value
+    raise ValueError("expected an RFC 3339 timestamp with timezone")
+
+
+UTCDateTime = Annotated[AwareDatetime, BeforeValidator(rfc3339_value), AfterValidator(lambda value: value.astimezone(timezone.utc))]
 
 QUALITY_STATUS = (
     "available",
@@ -52,6 +61,11 @@ class Envelope(BaseModel, Generic[Data]):
 
 
 class ErrorBody(BaseModel):
+    type: Literal["about:blank"] = "about:blank"
+    title: str
+    status: int
+    detail: str
+    instance: str
     code: str
     message: str
     details: dict[str, Any] = Field(default_factory=dict)

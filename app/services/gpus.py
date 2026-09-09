@@ -9,6 +9,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from fastapi import Depends, Request
 
@@ -44,6 +45,16 @@ def cluster_labels() -> dict[str, str]:
 
 def absent(reason: str = "not_instrumented") -> dict:
     return {"value": None, "availability": "absent", "missing_reason": reason}
+
+
+def nonnegative_int64(value) -> int | None:
+    try:
+        number = Decimal(str(value))
+        if number.is_finite() and 0 <= number <= 2**63 - 1 and number == number.to_integral_value():
+            return int(number)
+    except InvalidOperation:
+        pass
+    return None
 
 
 def nvidia_catalog():
@@ -159,20 +170,36 @@ class GPUService:
             if capability not in settings.CAPABILITY_PROFILES:
                 capability = "unmeasured"
             metrics = normalize(snapshot.rows("dcgm"), snapshot.rows("timestamps"), catalog, gpu, capability)
-            memory = {r["standard_name"]: r["value"] for r in metrics if r["entity_scope"] == "physical_gpu" and r["availability"] == "available"}
+            memory_metrics = [r for r in metrics if r["entity_scope"] == "physical_gpu" and r["standard_name"] in {"gpu_framebuffer_free_bytes", "gpu_framebuffer_used_bytes", "gpu_framebuffer_reserved_bytes"}]
+            memory = {r["standard_name"]: r["value"] for r in memory_metrics if r["availability"] == "available"}
             memory_parts = [memory.get("gpu_framebuffer_" + kind + "_bytes") for kind in ("free", "used", "reserved")]
+            index_raw = unique("gpu")
+            gpu_index = nonnegative_int64(index_raw)
+            integer_parts = [nonnegative_int64(value) for value in memory_parts]
+            memory_total = nonnegative_int64(sum(integer_parts)) if all(value is not None for value in integer_parts) else None
+            invalid_index = index_raw is not None and gpu_index is None
+            invalid_memory = (
+                any("INVALID_SAMPLE" in row["reason_codes"] for row in memory_metrics)
+                or any(raw is not None and value is None for raw, value in zip(memory_parts, integer_parts))
+                or (all(value is not None for value in integer_parts) and memory_total is None)
+            )
+            if invalid_index or invalid_memory:
+                reasons.add("INVALID_SAMPLE")
             rows.append({
-                "cluster_uid": uid, "gpu_uuid": gpu, "gpu_index": unique("gpu"), "gpu_vendor": "nvidia",
+                "cluster_uid": uid, "gpu_uuid": gpu, "gpu_index": gpu_index, "gpu_vendor": "nvidia",
                 "node_name": node_name, "gpu_model": unique("modelName", "gpu_model"),
                 "driver_version": unique("DCGM_FI_DRIVER_VERSION"), "pci_bus_id": unique("pci_bus_id"),
-                "memory_total_bytes": sum(memory_parts) if all(v is not None for v in memory_parts) else None,
+                "memory_total_bytes": memory_total,
                 "mig_mode": True if instances else None, "gpu_instance_ids": instances,
                 "allocation_mode": "mig" if instances else "physical", "entity_scope": "physical_gpu",
                 "capability_profile": capability, "status": "unknown", "allocation": absent(),
                 "identity_source": "dcgm_uuid", "identity_status": "EXACT", "source": "dcgm",
                 "as_of": iso(snapshot.observed_at), "observed_at": iso(snapshot.observed_at),
                 "metrics": metrics,
-                "field_quality": {"memory_total_bytes": {"availability": "available" if all(v is not None for v in memory_parts) else "absent", "missing_reason": None if all(v is not None for v in memory_parts) else "not_exposed"}},
+                "field_quality": {
+                    "gpu_index": {"availability": "available" if gpu_index is not None else "absent", "missing_reason": None if gpu_index is not None else ("unmeasured" if invalid_index else "not_exposed")},
+                    "memory_total_bytes": {"availability": "available" if memory_total is not None else "absent", "missing_reason": None if memory_total is not None else ("unmeasured" if invalid_memory else "not_exposed")},
+                },
             })
         # KSM repeats across replicas; do not add replica values or invent UUIDs for a resource count.
         resources = {re.sub(r"[^a-zA-Z0-9_]", "_", name): name for name in settings.PASSTHROUGH_RESOURCES}
@@ -211,8 +238,11 @@ class GPUService:
     def resolve(self, snapshot: Snapshot, gpu_uuid: str) -> tuple[dict, str | None]:
         parent, child = gpu_uuid, None
         if gpu_uuid.startswith("MIG-"):
-            matches = {(r["metric"].get("UUID"), instance_id(r["metric"])) for r in snapshot.rows("dcgm") if r["metric"].get("GPU_I_UUID") == gpu_uuid}
-            if len(matches) == 1:
+            matches = {(r["metric"].get("UUID", r["metric"].get("gpu_uuid")), r["metric"].get("GPU_I_ID") or r["metric"].get("gpu_instance_id"))
+                       for r in snapshot.rows("dcgm") if r["metric"].get("GPU_I_UUID") == gpu_uuid}
+            if matches:
+                if len(matches) != 1 or any(not parent or not parent.startswith("GPU-") or not child for parent, child in matches):
+                    raise ApiError(503, "BACKEND_UNAVAILABLE", "MIG parent and instance identity is missing or ambiguous", {"backend": "inventory"})
                 parent, child = next(iter(matches))
         for gpu in self.inventory(snapshot):
             if gpu["gpu_uuid"] == parent:

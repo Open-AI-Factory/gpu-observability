@@ -1,6 +1,8 @@
 """API error type and exception handlers producing the common error body."""
 
 from typing import Any, NoReturn
+from http import HTTPStatus
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -49,8 +51,9 @@ def not_implemented(feature: str) -> NoReturn:
 
 
 def _response(request: Request, status: int, code: str, message: str, details: dict[str, Any], headers: dict[str, str]) -> JSONResponse:
-    body = ErrorBody(code=code, message=message, details=details, correlation_id=correlation_id_of(request))
-    return JSONResponse(status_code=status, content=body.model_dump(), headers=headers)
+    body = ErrorBody(title=HTTPStatus(status).phrase, status=status, detail=message, instance=f"urn:uuid:{uuid4()}",
+                     code=code, message=message, details=details, correlation_id=correlation_id_of(request))
+    return JSONResponse(status_code=status, content=body.model_dump(), headers=headers, media_type="application/problem+json")
 
 
 def install_exception_handlers(app: FastAPI) -> None:

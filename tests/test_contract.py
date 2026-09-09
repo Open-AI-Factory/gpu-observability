@@ -95,7 +95,7 @@ def test_openapi_has_typed_live_responses_and_real_error_body():
     assert data["type"] == "array" and "$ref" in data["items"]
     assert operation["x-implementation-status"] == "implemented"
     assert schema["paths"]["/api/v1/events"]["get"]["x-implementation-status"] == "planned"
-    assert operation["responses"]["400"]["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorBody")
+    assert operation["responses"]["400"]["content"]["application/problem+json"]["schema"]["$ref"].endswith("/ErrorBody")
     ids = [op["operationId"] for path, entry in schema["paths"].items() if path.startswith("/api/v1") for op in entry.values()]
     assert len(ids) == len(set(ids))
     for path in ("/api/v1/catalog/metrics", "/api/v1/catalog/capability-profiles", "/api/v1/catalog/reason-codes", "/api/v1/clusters/{cluster_id}/topology"):
@@ -149,3 +149,129 @@ def test_typed_gpu_response_preserves_fields_and_explicit_nulls(gpu_api):
     assert fields(response) == fields(original)
     assert response[-1]["gpu_uuid"] is None
     assert response[-1]["allocation"]["value"] is None
+
+
+@pytest.mark.parametrize("path,params", [
+    ("/workloads/w/timeline", [("signals", "status"), ("signals", "event")]),
+    ("/correlation/timeline", [("signals", "metric"), ("signals", "log")]),
+    ("/observations", [("dimensions", "gpu_uuid"), ("dimensions", "node_name"), ("group_by", "node_name"), ("group_by", "gpu_uuid")]),
+    ("/multicloud/resources", [("include", "allocations"), ("include", "allocations")]),
+])
+def test_review_repeated_array_queries(path, params):
+    with TestClient(app) as client:
+        headers = bearer(login("admin", "admin"))
+        assert client.get("/api/v1" + path, params=params, headers=headers).status_code == 501
+
+
+@pytest.mark.parametrize("path", [
+    "/gpus/GPU-a/instances", "/workloads/w", "/workloads/w/scheduling-decisions",
+    "/workloads/w/ai-runtime", "/correlation/resolve", "/multicloud/resources",
+])
+def test_review_as_of_query_rejects_invalid_or_naive_time(path):
+    with TestClient(app) as client:
+        headers = bearer(login("admin", "admin"))
+        for value in ("not-a-time", "2026-09-09T00:00:00", "1788912000"):
+            assert client.get("/api/v1" + path, params={"as_of": value}, headers=headers).status_code == 400
+        assert client.get("/api/v1" + path, params={"as_of": "2026-09-09T09:00:00+09:00"}, headers=headers).status_code == 501
+
+
+def test_review_gpu_id_filter_is_bounded_and_combines_with_existing_filters(gpu_api):
+    client, headers, control, _ = gpu_api
+    assert client.get("/api/v1/gpus", params=[("gpu_uuid", "GPU-a")] * 65, headers=headers).status_code == 400
+    assert client.get("/api/v1/gpus?gpu_uuid=MIG-one", headers=headers).status_code == 400
+    assert control["calls"] == []
+    params = [("gpu_uuid", "GPU-a"), ("gpu_uuid", "GPU-b"), ("gpu_uuid", "GPU-a"), ("gpu_uuid", "unknown"),
+              ("include", "metrics"), ("include", "metrics"), ("node_name", "node-b"), ("limit", "1")]
+    body = client.get("/api/v1/gpus", params=params, headers=headers).json()
+    assert body["meta"]["total"] == 1 and [row["gpu_uuid"] for row in body["data"]] == ["GPU-b"]
+    assert body["data"][0]["metrics"]
+    assert len(control["calls"]) == 4
+    assert client.get("/api/v1/gpus?gpu_uuid=unknown", headers=headers).json()["data"] == []
+
+
+def test_review_query_arrays_reject_csv_and_publish_serialization():
+    with TestClient(app) as client:
+        headers = bearer(login("admin", "admin"))
+        for path in ("/observations?dimensions=node_name,gpu_uuid", "/workloads?workload_id=w1,w2", "/gpus?include=metrics,metrics"):
+            assert client.get("/api/v1" + path, headers=headers).status_code == 400
+        response = client.get("/api/v1/workloads", params=[("workload_id", "w1"), ("workload_id", "w2")], headers=headers)
+        assert response.status_code == 501
+        schema = client.get("/openapi.json").json()
+    for path, name in (("/gpus", "include"), ("/gpus", "gpu_uuid"), ("/workloads", "workload_id"), ("/observations", "dimensions")):
+        parameter = next(p for p in schema["paths"]["/api/v1" + path]["get"]["parameters"] if p["name"] == name)
+        assert parameter["style"] == "form" and parameter["explode"] is True
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 405, 422, 429, 501, 503])
+def test_review_problem_details_preserve_codes_headers_and_private_instance(gpu_api, status):
+    from http import HTTPStatus
+    from uuid import UUID
+    client, headers, control, _ = gpu_api
+    headers = {**headers, "X-GPUORC-Correlation-Id": "caller-id"}
+    if status == 400:
+        response = client.get("/api/v1/gpus?typo=private-value", headers=headers)
+    elif status == 401:
+        response = client.get("/api/v1/gpus")
+    elif status == 403:
+        response = client.get("/api/v1/gpus", headers=bearer(login("viewer", "viewer")))
+    elif status == 404:
+        response = client.get("/api/v1/not-present?value=private-value", headers=headers)
+    elif status == 405:
+        response = client.post("/api/v1/catalog/metrics", headers=headers)
+    elif status == 422:
+        response = client.post("/api/v1/profile-sessions", json={}, headers=headers)
+    elif status == 429:
+        response = client.get("/api/v1/gpus/GPU-a/metrics?start=2026-09-01T00:00:00Z&end=2026-09-08T00:00:00Z", headers=headers)
+    elif status == 501:
+        response = client.get("/api/v1/events", headers=headers)
+    else:
+        control["fail"] = True
+        response = client.get("/api/v1/gpus", headers=headers)
+    assert response.status_code == status
+    assert response.headers["Content-Type"] == "application/problem+json"
+    body = response.json()
+    assert body["status"] == status and body["title"] == HTTPStatus(status).phrase
+    assert body["type"] == "about:blank" and body["detail"] == body["message"]
+    assert body["code"] and isinstance(body["details"], dict)
+    assert body["correlation_id"] == response.headers["X-GPUORC-Correlation-Id"]
+    assert UUID(body["instance"].removeprefix("urn:uuid:")).version == 4
+    assert "private-value" not in response.text and "caller-id" not in body["instance"]
+    if status in (429, 503):
+        assert int(response.headers["Retry-After"]) > 0
+    if status == 401:
+        assert response.headers["WWW-Authenticate"] == "Bearer"
+    if status == 405:
+        assert "GET" in response.headers["Allow"]
+
+
+def test_review_as_of_body_validation_and_utc_normalization():
+    from datetime import datetime, timezone
+    from pydantic import TypeAdapter
+    from app.deps.params import at_time
+    from app.schemas.envelope import UTCDateTime
+    from app.schemas.scheduler import ProfilesResolveRequest
+    body = {"request_id": "req", "workload_signature": {},
+            "candidates": [{"cluster_id": "c", "node_name": "n", "resource_name": "gpu"}]}
+    with TestClient(app) as client:
+        headers = bearer(login("admin", "admin"))
+        for value in ("2026-09-09T00:00:00", 1788912000):
+            assert client.post("/api/v1/scheduler/profiles:resolve", json={**body, "as_of": value}, headers=headers).status_code == 422
+        body["as_of"] = "2026-09-09T09:00:00+09:00"
+        assert client.post("/api/v1/scheduler/profiles:resolve", json=body, headers=headers).status_code == 501
+    expected = datetime(2026, 9, 9, tzinfo=timezone.utc)
+    assert ProfilesResolveRequest.model_validate(body).as_of == expected
+    assert at_time(TypeAdapter(UTCDateTime).validate_python(body["as_of"])).utcoffset() == expected.utcoffset()
+    assert at_time(None) is None
+
+
+def test_review_openapi_matches_problem_media_and_integer_metadata():
+    schema = app.openapi()
+    for path in schema["paths"].values():
+        for operation in path.values():
+            for status, response in operation["responses"].items():
+                if int(status) >= 400:
+                    assert set(response["content"]) == {"application/problem+json"}
+    for model, field in (("GPURecord", "gpu_index"), ("GPURecord", "memory_total_bytes"), ("TopologyVertex", "gpu_index")):
+        variants = schema["components"]["schemas"][model]["properties"][field]["anyOf"]
+        assert {part["type"] for part in variants} == {"integer", "null"}
+        assert next(part for part in variants if part["type"] == "integer")["format"] == "int64"

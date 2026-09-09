@@ -3,11 +3,20 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from typing import Annotated
 
 from fastapi import Depends, Query, Request
+from pydantic import Field
 
 from app import settings
 from app.schemas.errors import ApiError
+from app.schemas.envelope import UTCDateTime
+
+QueryItem = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\s,]+$")]
+
+
+def at_time(as_of: UTCDateTime | None = Query(None, description="Timezone required; normalized to UTC. Omitted means current state")) -> datetime | None:
+    return as_of
 
 
 class Aggregation(str, Enum):

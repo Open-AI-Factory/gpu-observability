@@ -1,9 +1,11 @@
 """Published BFF read models. Explicit nulls are preserved; optional fields may be omitted."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
+
+NonnegativeInt64 = Annotated[int, Field(ge=0, le=2**63 - 1, json_schema_extra={"format": "int64"})]
 
 
 class FieldQuality(BaseModel):
@@ -57,13 +59,13 @@ class GPUAnomaly(BaseModel):
 class GPURecord(BaseModel):
     cluster_uid: str
     gpu_uuid: str | None = Field(description="Physical GPU UUID; null for an extended resource count. MIG detail retains its parent GPU UUID")
-    gpu_index: str | None
+    gpu_index: NonnegativeInt64 | None
     gpu_vendor: str
     node_name: str | None
     gpu_model: str | None
     driver_version: str | None
     pci_bus_id: str | None
-    memory_total_bytes: float | None
+    memory_total_bytes: NonnegativeInt64 | None
     mig_mode: bool | None
     gpu_instance_ids: list[str]
     allocation_mode: str
@@ -88,6 +90,7 @@ class GPUDetail(GPURecord):
     events: FieldQuality
     anomalies: list[GPUAnomaly]
     gpu_instance_id: str | None = None
+    mig_uuid: str | None = Field(default=None, description="Requested MIG UUID after an unambiguous parent/instance lookup; omitted for physical detail")
 
 
 class NodeCondition(BaseModel):
@@ -183,7 +186,7 @@ class TopologyVertex(BaseModel):
     node_uid: str | None = None
     gpu_uuid: str | None = None
     gpu_instance_id: str | None = None
-    gpu_index: int | str | None = None
+    gpu_index: NonnegativeInt64 | None = None
     gpu_model: str | None = None
     pci_bus_id: str | None = None
     cpu_affinity: str | None = None

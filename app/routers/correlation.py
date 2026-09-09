@@ -1,6 +1,8 @@
-from fastapi import APIRouter, Depends
+from datetime import datetime
 
-from app.deps.params import CursorPage, TimeWindow, cursor_page, time_window
+from fastapi import APIRouter, Depends, Query
+
+from app.deps.params import CursorPage, QueryItem, TimeWindow, at_time, cursor_page, time_window
 from app.schemas.envelope import Envelope
 from app.schemas.errors import PLANNED, not_implemented
 
@@ -20,13 +22,13 @@ def resolve(
     scheduler_decision_id: str | None = None,
     request_id: str | None = None,
     trace_id: str | None = None,
-    as_of: str | None = None,
+    as_of: datetime | None = Depends(at_time),
 ) -> Envelope:
     not_implemented("correlation.resolve")
 
 
 @router.get("/timeline", response_model=Envelope, openapi_extra=PLANNED)
-def timeline(signals: str | None = None, window: TimeWindow = Depends(time_window), paging: CursorPage = Depends(cursor_page)) -> Envelope:
+def timeline(signals: list[QueryItem] | None = Query(None, max_length=64), window: TimeWindow = Depends(time_window), paging: CursorPage = Depends(cursor_page)) -> Envelope:
     not_implemented("correlation.timeline")
 
 

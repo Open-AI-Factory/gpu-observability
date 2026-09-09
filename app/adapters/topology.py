@@ -16,7 +16,7 @@ class TopologyGPU(BaseModel):
     model_config = ConfigDict(extra="forbid")
     gpu_uuid: str = Field(pattern=r"^GPU-[A-Za-z0-9-]+$", max_length=128)
     node_name: str = Field(min_length=1, max_length=253)
-    gpu_index: int = Field(ge=0)
+    gpu_index: int = Field(ge=0, le=2**63 - 1)
     pci_bus_id: str | None = Field(None, pattern=r"^[0-9A-Fa-f]{4,8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]$")
     cpu_affinity: str | None = Field(None, max_length=1024)
     numa_domain: int | None = Field(None, ge=0)

@@ -32,7 +32,7 @@ python -m app --reload --env-file .env
 - 인증은 FastAPI 의존성 계층에서 처리하고, 미들웨어는 `X-GPUORC-Correlation-Id` 발급·전파만 담당합니다. API는 Keycloak 사용자 비밀번호나 기관 client secret을 중계하지 않습니다.
 - 일반 조회는 `obs.read`, 전용 경로는 `obs.profile.write`(세션 등록·종료), `obs.profile.upload`(결과 업로드), `obs.scheduler.resolve`(`profiles:resolve`·ledger), `obs.events.pull`(`/events`)를 각각 검사합니다. 전용 scope에 `obs.read`를 추가 요구하지 않습니다. `obs.admin`은 전체를 포함합니다.
 - Keycloak 클레임 매핑: `scope` + `realm_access.roles` + 설정한 `OBS_OIDC_CLIENT_ID`의 `resource_access` 역할. 다른 client 역할은 무시합니다.
-- 오류: `401 UNAUTHENTICATED`/`INVALID_TOKEN`/`INVALID_CREDENTIALS`, `403 INSUFFICIENT_SCOPE`. 본문은 `{code, message, details, correlation_id}`.
+- 오류: `401 UNAUTHENTICATED`/`INVALID_TOKEN`/`INVALID_CREDENTIALS`, `403 INSUFFICIENT_SCOPE`. 본문은 `application/problem+json`의 `type/title/status/detail/instance`와 확장 필드 `code/message/details/correlation_id`입니다. `message=detail`, 기계 분기는 `code`를 사용합니다. `instance`는 서버가 발급한 `urn:uuid:`이며 요청 URL을 담지 않습니다.
 
 OIDC Swagger용 public client(`OBS_OIDC_SWAGGER_CLIENT_ID`)에는 PKCE와 `/docs/oauth2-redirect`의 정확한 redirect URI·web origin을 등록합니다. 기관별 confidential client는 Keycloak에서 별도 등록하고 필요한 scope와 `OBS_OIDC_AUDIENCE`를 발급받도록 설정합니다. client secret은 기관 측에만 둡니다. realm·tenant 관계·rate limit의 실제 운영 검증은 별도입니다.
 
@@ -66,6 +66,14 @@ pytest
 ## 외부 연동 계약
 
 현재는 `pre-integration` 계약입니다. OpenAPI의 `x-implementation-status=implemented`는 구현 상태이고 실제 원천·기관 연동 검증을 뜻하지 않습니다. `[planned]` 경로는 유효 요청도 `501`입니다. 구현 응답의 data 모델·nullable 필드·오류 모델은 `/openapi.json`에 포함됩니다. 미지원 query·단일값 중복은 `400`, body 오타·형식 오류는 `422`입니다. `step/aggregation`은 시계열 경로에서만 받습니다.
+
+목록 query는 반복 인코딩(`style=form, explode=true`)입니다. `standard_name`, `signals`, `dimensions`, `group_by`, `include`, ID 필터는 최대 64개이며 CSV 문자열을 분할하지 않습니다. 이름·ID는 항목당 최대 256자이고 빈 값·공백·쉼표를 허용하지 않습니다. `include`는 GPU의 `metrics`, multicloud의 `allocations`만 받습니다. `filters` 문법은 `/observations` 구현 전에 확정합니다. 프록시의 `_`, `ts`, `utm_*` 같은 미지원 query도 400입니다. 추적 정보는 계약 헤더를 사용합니다.
+
+`/gpus?gpu_uuid=GPU-a&gpu_uuid=GPU-b`는 지정한 물리 GPU 집합을 한 번에 조회합니다. 같은 필터 안에서는 OR, 다른 필터와 AND이며 중복 ID는 결과를 중복시키지 않습니다. 필터 후 pagination·`meta.total`을 적용하고 모르는 ID는 결과에서 빠집니다. `/workloads?workload_id=w1&workload_id=w2`는 같은 의미의 계획 계약이며 아직 501입니다. `as_of` query 6곳과 scheduler body는 timezone 있는 RFC 3339를 UTC로 정규화합니다. epoch 숫자·timezone 생략은 받지 않습니다.
+
+GPU의 `gpu_index`, `memory_total_bytes`는 nonnegative `int64` 또는 `null`입니다. 잘못된 원천 수치를 반올림·절삭하지 않고 품질 사유를 붙입니다. MIG 상세는 검증된 부모 `gpu_uuid`와 요청 `mig_uuid`, `gpu_instance_id`를 함께 내보냅니다. 부모·instance 연결이 손상되거나 모호하면 503이며 확인되지 않은 UUID는 404입니다.
+
+필드 생략과 `null`은 개별 계약으로 해석합니다. `metrics` 생략은 선택하지 않은 확장이고, `next_cursor=null`은 후속 페이지 없음입니다. 실제 측정값·식별자 결측은 `field_quality`, `availability/missing_reason`, `identity_status`로 확인합니다.
 
 ```text
 GET /api/v1/clusters

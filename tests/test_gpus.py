@@ -321,3 +321,57 @@ def test_prometheus_source_sample_age_is_not_replaced_with_evaluation_time(gpu_a
     assert row["freshness_seconds"] == 90 and row["availability"] == "degraded"
     assert "STALE_SAMPLE" in r.json()["quality"]["reason_codes"]
     assert all("timestamp(label_replace" not in req.url.params.get("query", "") for req in control["calls"])
+
+
+@pytest.mark.parametrize("bad", [False, True])
+def test_review_integer_metadata_validates_source_without_truncation(gpu_api, bad):
+    client, auth, control, _ = gpu_api
+    for row in control["dcgm"]:
+        row["metric"]["gpu"] = "3.5" if bad else "0"
+        if bad and row["metric"]["__name__"] == "DCGM_FI_DEV_FB_FREE":
+            row["value"][1] = "0.000001"  # 1.048576 bytes must not be truncated to 1.
+    body = client.get("/api/v1/gpus/GPU-a", headers=auth).json()
+    if bad:
+        assert body["data"]["gpu_index"] is None and body["data"]["memory_total_bytes"] is None
+        assert "INVALID_SAMPLE" in body["quality"]["reason_codes"]
+        assert body["data"]["field_quality"]["memory_total_bytes"]["availability"] == "absent"
+    else:
+        assert type(body["data"]["gpu_index"]) is int and body["data"]["gpu_index"] == 0
+        assert type(body["data"]["memory_total_bytes"]) is int and body["data"]["memory_total_bytes"] == 124 * 1048576
+
+
+def test_review_mig_echo_requires_unambiguous_parent_and_instance(gpu_api):
+    client, auth, control, service = gpu_api
+    body = client.get("/api/v1/gpus/MIG-one", headers=auth).json()["data"]
+    assert body["gpu_uuid"] == "GPU-b" and body["mig_uuid"] == "MIG-one" and body["gpu_instance_id"] == "1"
+    for row in control["dcgm"]:
+        if row["metric"].get("GPU_I_UUID") == "MIG-one":
+            row["metric"].pop("UUID")
+    service.cached = None
+    assert client.get("/api/v1/gpus/MIG-one", headers=auth).status_code == 503
+
+
+@pytest.mark.parametrize("case", ["missing_instance", "ambiguous_parent", "unknown"])
+def test_review_mig_incomplete_identity_never_falls_back_to_parent(gpu_api, case):
+    client, auth, control, _ = gpu_api
+    matches = [row for row in control["dcgm"] if row["metric"].get("GPU_I_UUID") == "MIG-one"]
+    if case == "missing_instance":
+        for row in matches:
+            row["metric"].pop("GPU_I_ID")
+    elif case == "ambiguous_parent":
+        matches[0]["metric"]["UUID"] = "GPU-a"
+    response = client.get("/api/v1/gpus/" + ("MIG-unknown" if case == "unknown" else "MIG-one"), headers=auth)
+    assert response.status_code == (404 if case == "unknown" else 503)
+
+
+@pytest.mark.parametrize("raw", ["-1", "NaN", "Infinity", str(2**63), "0.5"])
+def test_review_invalid_index_and_memory_are_null_with_quality(gpu_api, raw):
+    client, auth, control, _ = gpu_api
+    for row in control["dcgm"]:
+        row["metric"]["gpu"] = raw
+        if row["metric"]["__name__"] == "DCGM_FI_DEV_FB_FREE":
+            row["value"][1] = "0.000001" if raw == "0.5" else raw
+    body = client.get("/api/v1/gpus/GPU-a", headers=auth).json()
+    assert body["data"]["gpu_index"] is None and body["data"]["memory_total_bytes"] is None
+    assert "INVALID_SAMPLE" in body["quality"]["reason_codes"]
+    assert body["data"]["field_quality"]["gpu_index"]["missing_reason"] == "unmeasured"

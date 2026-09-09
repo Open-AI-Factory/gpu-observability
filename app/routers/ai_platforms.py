@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query
 
-from app.deps.params import CursorPage, TimeRange, TimeWindow, cursor_page, time_range, time_window
+from app.deps.params import CursorPage, QueryItem, TimeRange, TimeWindow, cursor_page, time_range, time_window
 from app.schemas.envelope import Envelope
 from app.schemas.errors import PLANNED, not_implemented
 
@@ -15,10 +15,10 @@ def capabilities(cluster_id: str | None = None, platform_type: str | None = None
 @router.get("/observations", response_model=Envelope, openapi_extra=PLANNED)
 def observations(
     domain: str | None = Query(None, pattern="^(ai_runtime|gpu|node|scheduler)$"),
-    standard_name: list[str] | None = Query(None),
-    dimensions: str | None = None,
+    standard_name: list[QueryItem] | None = Query(None, max_length=64),
+    dimensions: list[QueryItem] | None = Query(None, max_length=64),
     filters: str | None = None,
-    group_by: str | None = None,
+    group_by: list[QueryItem] | None = Query(None, max_length=64),
     workload_id: str | None = None,
     run_id: str | None = None,
     window: TimeRange = Depends(time_range),

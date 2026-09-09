@@ -1,6 +1,9 @@
+from datetime import datetime
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 
-from app.deps.params import CursorPage, Page, TimeRange, TimeWindow, cursor_page, page, time_range, time_window
+from app.deps.params import CursorPage, Page, QueryItem, TimeRange, TimeWindow, at_time, cursor_page, page, time_range, time_window
 from app.schemas.envelope import Envelope
 from app.schemas.errors import PLANNED, not_implemented
 
@@ -16,6 +19,7 @@ def list_workloads(
     primary_type: str | None = None,
     platform_type: str | None = None,
     owner_kind: str | None = None,
+    workload_id: list[QueryItem] | None = Query(None, max_length=64, description="OR within this filter, AND with other filters; deduplicated before pagination"),
     sort: str = Query("-submitted_at"),
     window: TimeWindow = Depends(time_window),
     paging: Page = Depends(page),
@@ -24,7 +28,7 @@ def list_workloads(
 
 
 @router.get("/{workload_id}", response_model=Envelope, openapi_extra=PLANNED)
-def get_workload(workload_id: str, run_id: str | None = None, as_of: str | None = None) -> Envelope:
+def get_workload(workload_id: str, run_id: str | None = None, as_of: datetime | None = Depends(at_time)) -> Envelope:
     not_implemented("workloads.get")
 
 
@@ -57,7 +61,7 @@ def events(
 
 
 @router.get("/{workload_id}/gpu-usage", response_model=Envelope, openapi_extra=PLANNED)
-def gpu_usage(workload_id: str, run_id: str | None = None, standard_name: list[str] | None = Query(None), window: TimeRange = Depends(time_range)) -> Envelope:
+def gpu_usage(workload_id: str, run_id: str | None = None, standard_name: list[QueryItem] | None = Query(None, max_length=64), window: TimeRange = Depends(time_range)) -> Envelope:
     not_implemented("workloads.gpu_usage (allocation ledger join)")
 
 
@@ -65,7 +69,7 @@ def gpu_usage(workload_id: str, run_id: str | None = None, standard_name: list[s
 def timeline(
     workload_id: str,
     run_id: str | None = None,
-    signals: str = Query("status,allocation,event,session,anomaly"),
+    signals: list[Literal["status", "allocation", "event", "session", "anomaly"]] = Query(["status", "allocation", "event", "session", "anomaly"], max_length=64),
     window: TimeWindow = Depends(time_window),
     paging: CursorPage = Depends(cursor_page),
 ) -> Envelope:
@@ -78,7 +82,7 @@ def checkpoint_events(workload_id: str, run_id: str | None = None, window: TimeW
 
 
 @router.get("/{workload_id}/scheduling-decisions", response_model=Envelope, openapi_extra=PLANNED)
-def scheduling_decisions(workload_id: str, run_id: str | None = None, as_of: str | None = None, window: TimeWindow = Depends(time_window)) -> Envelope:
+def scheduling_decisions(workload_id: str, run_id: str | None = None, as_of: datetime | None = Depends(at_time), window: TimeWindow = Depends(time_window)) -> Envelope:
     not_implemented("workloads.scheduling_decisions")
 
 
@@ -95,7 +99,7 @@ def diagnosis(
 
 
 @router.get("/{workload_id}/correlations", response_model=Envelope, openapi_extra=PLANNED)
-def correlations(workload_id: str, run_id: str | None = None, standard_name: list[str] | None = Query(None), event_type: str | None = None, window: TimeWindow = Depends(time_window)) -> Envelope:
+def correlations(workload_id: str, run_id: str | None = None, standard_name: list[QueryItem] | None = Query(None, max_length=64), event_type: str | None = None, window: TimeWindow = Depends(time_window)) -> Envelope:
     not_implemented("workloads.correlations")
 
 
@@ -128,5 +132,5 @@ def log_fingerprints(
 
 
 @router.get("/{workload_id}/ai-runtime", response_model=Envelope, openapi_extra=PLANNED)
-def ai_runtime(workload_id: str, as_of: str | None = None) -> Envelope:
+def ai_runtime(workload_id: str, as_of: datetime | None = Depends(at_time)) -> Envelope:
     not_implemented("workloads.ai_runtime")

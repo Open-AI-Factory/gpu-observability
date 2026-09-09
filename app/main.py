@@ -112,6 +112,15 @@ def contract_openapi():
                              description=app.description, routes=app.routes, servers=app.servers)
         schema["info"]["x-contract-stage"] = "pre-integration"
         for path, operations in schema["paths"].items():
+            for operation in operations.values():
+                for response in operation.get("responses", {}).values():
+                    content = response.get("content", {})
+                    if content.get("application/json", {}).get("schema", {}).get("$ref") == "#/components/schemas/ErrorBody":
+                        content["application/problem+json"] = content.pop("application/json")
+                for parameter in operation.get("parameters", []):
+                    field = parameter.get("schema", {})
+                    if parameter["in"] == "query" and any(part.get("type") == "array" for part in [field, *field.get("anyOf", [])]):
+                        parameter.update(style="form", explode=True)
             if not path.startswith(API_PREFIX + "/"):
                 continue
             for operation in operations.values():
