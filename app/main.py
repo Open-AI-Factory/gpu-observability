@@ -5,7 +5,17 @@ Auth is a dependency layer: read routes require obs.read, dedicated routes their
 Middleware handles correlation ids only.
 """
 
+from contextlib import AsyncExitStack, asynccontextmanager
+import ssl
+
+import httpx
 from fastapi import Depends, FastAPI
+
+from app import settings
+from app.adapters.kube import NodeCache
+from app.adapters.loki import Loki
+from app.adapters.tsdb import TSDB
+from app.services.gpus import GPUService
 
 from app.deps.auth import require
 from app.middleware.correlation import CorrelationIdMiddleware
@@ -30,11 +40,32 @@ from app.routers import (
 from app.schemas.errors import install_exception_handlers
 from app.settings import API_PREFIX
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with AsyncExitStack() as stack:
+        tsdb_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.PROMETHEUS_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
+        loki_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.LOKI_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
+        kube_client = None
+        if settings.KUBE_API_URL:
+            tls = ssl.create_default_context(cafile=settings.KUBE_CA_FILE or None)
+            kube_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.KUBE_API_URL.rstrip("/") + "/", verify=tls, timeout=settings.BACKEND_TIMEOUT_SECONDS))
+        app.state.nodes = NodeCache(kube_client)
+        app.state.tsdb = TSDB(tsdb_client)
+        app.state.loki = Loki(loki_client)
+        app.state.gpus = GPUService(app.state.tsdb, app.state.nodes)
+        app.state.nodes.start()
+        try:
+            yield
+        finally:
+            await app.state.nodes.stop()
+
+
 app = FastAPI(
     title="gpu-orchestration-backend",
     version="0.1.0",
     description="GPU 클러스터 관측·프로파일링 Provider API (obs-api). Authorize 버튼에서 username/password로 로그인하면 /api/v1/auth/token으로 토큰을 받아 자동 첨부한다.",
     swagger_ui_parameters={"persistAuthorization": True},
+    lifespan=lifespan,
 )
 app.add_middleware(CorrelationIdMiddleware)
 install_exception_handlers(app)

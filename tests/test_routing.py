@@ -61,7 +61,8 @@ def test_time_range_validation():
 
 def test_query_validation_is_400_and_body_validation_is_422():
     admin = login("admin", "admin")
-    r = client.get("/api/v1/gpus", params={"limit": 9999}, headers=bearer(admin))
+    with TestClient(app) as started:
+        r = started.get("/api/v1/gpus", params={"limit": 9999}, headers=bearer(admin))
     assert r.status_code == 400
     assert r.json()["code"] == "INVALID_PARAMETER"
     r = client.post("/api/v1/profile-sessions", json={"mode": "detailed", "trigger_source": "x"}, headers=bearer(admin))

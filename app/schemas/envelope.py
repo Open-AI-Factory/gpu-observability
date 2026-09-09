@@ -31,6 +31,7 @@ class Meta(BaseModel):
     correlation_id: str
     generated_at: datetime
     next_cursor: str | None = None
+    total: int | None = None
 
 
 class Links(BaseModel):
@@ -69,6 +70,7 @@ def envelope(
     reason_codes: list[str] | None = None,
     sources: list[str] | None = None,
     next_cursor: str | None = None,
+    total: int | None = None,
 ) -> Envelope:
     """Build an envelope. Missing values are never coerced to 0; callers mark them via quality."""
     return Envelope(
@@ -78,5 +80,6 @@ def envelope(
             correlation_id=correlation_id or correlation_id_of(request),
             generated_at=datetime.now(timezone.utc),
             next_cursor=next_cursor,
+            total=total,
         ),
     )

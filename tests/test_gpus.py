@@ -1,0 +1,138 @@
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import settings
+from app.adapters.catalog import load_catalog
+from app.adapters.kube import NodeCache
+from app.adapters.tsdb import TSDB
+from app.main import app
+from app.services.gpus import GPUService
+from app.services.metrics import normalize
+from tests.test_smoke import bearer, login
+
+
+@pytest.fixture
+def gpu_api(monkeypatch):
+    monkeypatch.setattr(settings, "CLUSTER_UID", "cluster-test")
+    monkeypatch.setattr(settings, "CLUSTER_ALIASES", ("test",))
+    monkeypatch.setattr(settings, "PASSTHROUGH_RESOURCES", ("nvidia.com/gpu-pass",))
+    monkeypatch.setattr(settings, "KUBE_API_URL", "")
+    monkeypatch.setattr(settings, "PROMETHEUS_CLUSTER_ID", "")
+    now = time.time()
+    control = {"fail": False, "calls": [], "now": now}
+    records = [
+        ("DCGM_FI_DEV_GPU_UTIL", "GPU-a", "node-a", "0", {}),
+        ("DCGM_FI_DEV_POWER_USAGE", "GPU-a", "node-a", "60", {}),
+        ("DCGM_FI_DEV_FB_FREE", "GPU-a", "node-a", "100", {}),
+        ("DCGM_FI_DEV_FB_USED", "GPU-a", "node-a", "20", {}),
+        ("DCGM_FI_DEV_FB_RESERVED", "GPU-a", "node-a", "4", {}),
+        ("DCGM_FI_DEV_POWER_USAGE", "GPU-b", "node-b", "80", {"GPU_I_ID": "1", "GPU_I_UUID": "MIG-one"}),
+        ("DCGM_FI_DEV_POWER_USAGE", "GPU-b", "node-b", "80", {"GPU_I_ID": "2", "GPU_I_UUID": "MIG-two"}),
+        ("DCGM_FI_DEV_FB_USED", "GPU-b", "node-b", "10", {"GPU_I_ID": "1", "GPU_I_UUID": "MIG-one"}),
+        ("DCGM_FI_DEV_FB_USED", "GPU-b", "node-b", "20", {"GPU_I_ID": "2", "GPU_I_UUID": "MIG-two"}),
+    ]
+    dcgm = [{"metric": {"__name__": name, "metric_name": name, "UUID": gpu, "Hostname": node, "modelName": "TestGPU", "DCGM_FI_DRIVER_VERSION": "test-driver", "pci_bus_id": "test-bus", "exported_pod": "do-not-expose", **labels}, "value": [now, value]} for name, gpu, node, value, labels in records]
+    control["dcgm"] = dcgm
+
+    def respond(request):
+        control["calls"].append(request)
+        if control["fail"]:
+            return httpx.Response(503, json={"error": "private"})
+        if request.url.path.endswith("/alerts"):
+            return httpx.Response(200, json={"status": "success", "data": {"alerts": [
+                {"labels": {"alertname": "GPUHot", "UUID": "GPU-a", "Hostname": "node-a", "severity": "critical"}, "activeAt": "2026-09-09T00:30:00Z", "state": "firing"},
+                {"labels": {"alertname": "HardwareJournalCollectorUnavailable", "severity": "warning"}, "activeAt": "2026-09-09T00:40:00Z", "state": "firing"},
+                {"labels": {"alertname": "UnrelatedAppFailure"}, "activeAt": "2026-09-09T00:40:00Z", "state": "firing"},
+            ]}})
+        expression = request.url.params.get("query", "")
+        if "kube_node_status_allocatable" in expression:
+            result = [{"metric": {"node": "node-vm", "resource": "nvidia_com_gpu_pass", "replica": r}, "value": [now, "2"]} for r in ("1", "2")]
+        elif expression.startswith("timestamp("):
+            result = [{"metric": {k: v for k, v in row["metric"].items() if k != "__name__"}, "value": [now, str(now)]} for row in dcgm]
+        else:
+            result = dcgm
+        if request.url.path.endswith("/query_range"):
+            result = [{"metric": row["metric"], "values": [[float(request.url.params["start"]), row["value"][1]]]} for row in result]
+        kind = "matrix" if request.url.path.endswith("/query_range") else "vector"
+        return httpx.Response(200, json={"status": "success", "data": {"resultType": kind, "result": result}})
+
+    with TestClient(app) as client:
+        transport = httpx.AsyncClient(base_url="https://tsdb.example/", transport=httpx.MockTransport(respond))
+        nodes = NodeCache(None)
+        nodes.nodes = {"uid-b": {"metadata": {"uid": "uid-b", "name": "node-b", "labels": {settings.KUBE_CAPABILITY_LABEL: "mig_dcp_off"}}}}
+        service = GPUService(TSDB(transport), nodes)
+        app.state.gpus = service
+        yield client, bearer(login("admin", "admin")), control, service
+        client.portal.call(transport.aclose)
+
+
+def test_inventory_deduplicates_resources_and_paginates(gpu_api):
+    client, auth, control, _ = gpu_api
+    r = client.get("/api/v1/gpus?limit=2&page=1", headers=auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["meta"]["total"] == 3 and len(body["data"]) == 2
+    assert body["data"][0]["memory_total_bytes"] == 124 * 1048576
+    assert body["data"][1]["capability_profile"] == "mig_dcp_off"
+    assert body["data"][1]["memory_total_bytes"] is None
+    vm = client.get("/api/v1/gpus?allocation_mode=passthrough", headers=auth).json()["data"][0]
+    assert vm["gpu_uuid"] is None and vm["resource_count"] == 2
+    assert vm["allocation"]["missing_reason"] == "not_instrumented"
+    assert "do-not-expose" not in r.text
+    assert len(control["calls"]) == 4  # repeated reads share one source snapshot
+
+
+def test_node_filter_unknown_allocation_and_missing_gpu(gpu_api):
+    client, auth, _, _ = gpu_api
+    rows = client.get("/api/v1/nodes/node-a/gpus", headers=auth).json()["data"]
+    assert [row["gpu_uuid"] for row in rows] == ["GPU-a"]
+    assert client.get("/api/v1/nodes/unknown/gpus", headers=auth).status_code == 404
+    assert client.get("/api/v1/gpus/GPU-unknown", headers=auth).status_code == 404
+    assert client.get("/api/v1/gpus?allocated=false", headers=auth).json()["data"] == []
+
+
+def test_detail_zero_missing_mig_scope_and_dedup(gpu_api):
+    client, auth, _, _ = gpu_api
+    data = client.get("/api/v1/gpus/GPU-a", headers=auth).json()["data"]
+    metrics = {row["standard_name"]: row for row in data["metrics"]}
+    assert metrics["gpu_utilization_ratio"]["value"] == 0
+    assert metrics["gpu_utilization_ratio"]["availability"] == "available"
+    mig = client.get("/api/v1/gpus/GPU-b", headers=auth).json()["data"]
+    power = [r for r in mig["metrics"] if r["standard_name"] == "gpu_power_watts"]
+    assert len(power) == 1 and power[0]["value"] == 80 and power[0]["entity_scope"] == "physical_gpu"
+    missing = next(r for r in mig["metrics"] if r["standard_name"] == "gpu_tensor_pipe_active_ratio")
+    assert missing["value"] is None and missing["missing_reason"] == "disabled_by_policy"
+    child = client.get("/api/v1/gpus/MIG-one", headers=auth).json()["data"]
+    assert child["gpu_uuid"] == "GPU-b" and child["entity_scope"] == "gpu_instance"
+    assert all(r["labels"]["gpu_instance_id"] == "1" for r in child["metrics"])
+
+
+def test_tenant_gate_precedes_sources(gpu_api):
+    client, _, control, _ = gpu_api
+    r = client.get("/api/v1/gpus", headers=bearer(login("viewer", "viewer")))
+    assert r.status_code == 403 and r.json()["code"] == "TENANT_BINDING_MISSING"
+    assert control["calls"] == []
+
+
+def test_stale_cache_and_complete_failure(gpu_api):
+    client, auth, control, service = gpu_api
+    assert client.get("/api/v1/gpus", headers=auth).status_code == 200
+    service.cached.observed_at -= settings.GPU_CACHE_SECONDS + 1
+    control["fail"] = True
+    r = client.get("/api/v1/gpus", headers=auth)
+    assert r.status_code == 200 and r.json()["quality"]["status"] == "stale"
+    service.cached = None
+    service.saved.clear()
+    assert client.get("/api/v1/gpus", headers=auth).status_code == 503
+
+
+def test_duplicate_physical_conflict_and_blank_are_not_values():
+    metric = next(m for m in load_catalog() if m.standard_name == "gpu_power_watts")
+    def row(value, child):
+        return {"metric": {"metric_name": "DCGM_FI_DEV_POWER_USAGE", "UUID": "GPU-a", "GPU_I_ID": child}, "value": [100, value]}
+    output = normalize([row("70", "1"), row("80", "2")], [], [metric], "GPU-a", "mig_dcp_off")
+    assert output[0]["value"] is None and "DUPLICATE_SAMPLE_CONFLICT" in output[0]["reason_codes"]
+    assert normalize([row("140737488355328", "1")], [], [metric], "GPU-a", "full_gpu")[0]["value"] is None

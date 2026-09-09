@@ -1,14 +1,16 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.deps.params import Page, TimeRange, page, time_range
-from app.schemas.envelope import Envelope
+from app.schemas.envelope import Envelope, envelope
 from app.schemas.errors import not_implemented
+from app.services.gpus import GPUService, absent, cluster_uid, get_gpu_service
 
 router = APIRouter(prefix="/gpus", tags=["gpus"])
 
 
 @router.get("", response_model=Envelope)
-def list_gpus(
+async def list_gpus(
+    request: Request,
     cluster_id: str | None = None,
     node_name: str | None = None,
     gpu_vendor: str | None = None,
@@ -17,8 +19,19 @@ def list_gpus(
     allocation_mode: str | None = Query(None, pattern="^(physical|extended_resource|mig|passthrough|dra)$"),
     allocated: bool | None = None,
     paging: Page = Depends(page),
+    service: GPUService = Depends(get_gpu_service),
 ) -> Envelope:
-    not_implemented("gpus.list")
+    cluster_uid(cluster_id)
+    snapshot = await service.snapshot()
+    rows = service.inventory(snapshot)
+    filters = {"node_name": node_name, "gpu_vendor": gpu_vendor, "gpu_model": gpu_model, "capability_profile": capability_profile, "allocation_mode": allocation_mode}
+    rows = [row for row in rows if all(value is None or row.get(key) == value for key, value in filters.items())]
+    if allocated is not None:
+        # Allocation is unknown. Neither true nor false may match an unknown value.
+        rows = []
+    data = [{k: v for k, v in row.items() if k != "metrics"} for row in rows]
+    offset = (paging.page - 1) * paging.limit
+    return envelope(data[offset:offset + paging.limit], request=request, total=len(data), status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"NOT_INSTRUMENTED"}), sources=["dcgm", "kube-state-metrics"])
 
 
 # literal segment must be declared before /{gpu_uuid}
@@ -36,8 +49,19 @@ def anomalies(
 
 
 @router.get("/{gpu_uuid}", response_model=Envelope)
-def get_gpu(gpu_uuid: str) -> Envelope:
-    not_implemented("gpus.get")
+async def get_gpu(gpu_uuid: str, request: Request, service: GPUService = Depends(get_gpu_service)) -> Envelope:
+    snapshot = await service.snapshot()
+    gpu, child = service.resolve(snapshot, gpu_uuid)
+    if child:
+        gpu["entity_scope"] = "gpu_instance"
+        gpu["gpu_instance_id"] = child
+        gpu["metrics"] = [row for row in gpu["metrics"] if row["entity_scope"] == "gpu_instance" and row["labels"].get("gpu_instance_id") == child]
+    gpu["events"] = absent()
+    gpu["anomalies"] = [row for row in service.anomalies(snapshot) if row["gpu_uuid"] == gpu["gpu_uuid"]][:5]
+    reasons = snapshot.reasons | {"NOT_INSTRUMENTED"}
+    for metric in gpu["metrics"]:
+        reasons.update(metric["reason_codes"])
+    return envelope(gpu, request=request, status="stale" if snapshot.stale else "partial", reason_codes=sorted(reasons), sources=["dcgm", "prometheus_rule"])
 
 
 @router.get("/{gpu_uuid}/metrics", response_model=Envelope)

@@ -1,0 +1,281 @@
+"""BFF GPU reads from a bounded snapshot. PG allocation fields remain explicitly absent."""
+
+import asyncio
+import json
+import math
+import re
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from fastapi import Depends, Request
+
+from app import settings
+from app.adapters.catalog import load_catalog
+from app.adapters.kube import NodeCache
+from app.adapters.tsdb import QueryResult, TSDB, named, selector
+from app.deps.auth import get_principal
+from app.deps.params import TimeRange
+from app.schemas.auth import Principal
+from app.schemas.errors import ApiError
+from app.services.metrics import aggregate, instance_id, normalize
+
+
+def require_gpu_admin(principal: Principal = Depends(get_principal)) -> Principal:
+    # ponytail: M1 must replace this gate with tenant bindings AND GPU ownership joins.
+    if not principal.has("obs.admin"):
+        raise ApiError(403, "TENANT_BINDING_MISSING", "GPU ownership bindings are not available")
+    return principal
+
+
+def cluster_uid(cluster_id: str | None = None) -> str:
+    if not settings.CLUSTER_UID:
+        raise ApiError(503, "BACKEND_UNAVAILABLE", "cluster identity is not configured", {"backend": "inventory"})
+    if cluster_id is not None and cluster_id not in {settings.CLUSTER_UID, *settings.CLUSTER_ALIASES}:
+        raise ApiError(404, "CLUSTER_NOT_FOUND", "cluster not found")
+    return settings.CLUSTER_UID
+
+
+def cluster_labels() -> dict[str, str]:
+    return {"cluster_id": settings.PROMETHEUS_CLUSTER_ID} if settings.PROMETHEUS_CLUSTER_ID else {}
+
+
+def absent(reason: str = "not_instrumented") -> dict:
+    return {"value": None, "availability": "absent", "missing_reason": reason}
+
+
+def iso(stamp: float | None) -> str | None:
+    return datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp is not None else None
+
+
+@dataclass
+class Snapshot:
+    parts: dict[str, QueryResult] = field(default_factory=dict)
+    nodes: list[dict] = field(default_factory=list)
+    reasons: set[str] = field(default_factory=set)
+    observed_at: float = 0
+    stale: bool = False
+
+    def rows(self, source: str) -> list[dict]:
+        return self.parts[source].data["result"] if source in self.parts else []
+
+
+class GPUService:
+    def __init__(self, tsdb: TSDB, nodes: NodeCache):
+        self.tsdb, self.nodes = tsdb, nodes
+        self.cached: Snapshot | None = None
+        self.saved: dict[str, tuple[float, QueryResult]] = {}
+        self.lock = asyncio.Lock()
+
+    async def snapshot(self) -> Snapshot:
+        cluster_uid()
+        # ponytail: request-refreshed process cache. Upgrade to products materialization in M1.
+        async with self.lock:
+            now = time.time()
+            if self.cached is not None and now - self.cached.observed_at < settings.GPU_CACHE_SECONDS:
+                return self.cached
+            metrics = load_catalog()
+            expression = named(selector([m.vendor_mappings[0].metric_name for m in metrics], cluster_labels()))
+            calls = {
+                "dcgm": self.tsdb.query(expression, now),
+                "timestamps": self.tsdb.query(f"timestamp({expression})", now),
+                "ksm": self.tsdb.query(selector(["kube_node_status_allocatable"], cluster_labels()), now),
+                "alerts": self.tsdb.alerts(),
+            }
+            results = await asyncio.gather(*calls.values(), return_exceptions=True)
+            snapshot = Snapshot(observed_at=now)
+            for name, result in zip(calls, results):
+                if isinstance(result, Exception):
+                    if not isinstance(result, ApiError) or result.status_code != 503:
+                        raise result
+                    snapshot.reasons.add("SOURCE_UNAVAILABLE")
+                    saved = self.saved.get(name)
+                    if saved and now - saved[0] <= settings.GPU_CACHE_STALE_SECONDS:
+                        snapshot.parts[name] = saved[1]
+                        snapshot.stale = True
+                else:
+                    snapshot.parts[name] = result
+                    self.saved[name] = (now, result)
+                    snapshot.reasons.update(result.reason_codes)
+            snapshot.nodes, available, _ = self.nodes.snapshot()
+            if self.nodes.client is not None and not available:
+                snapshot.reasons.add("SOURCE_UNAVAILABLE")
+                snapshot.stale |= bool(snapshot.nodes)
+            if not ({"dcgm", "ksm"} & snapshot.parts.keys()) and not self.nodes.synced:
+                raise ApiError(503, "BACKEND_UNAVAILABLE", "GPU inventory sources are unavailable", {"backend": "inventory"}, {"Retry-After": "5"})
+            self.cached = snapshot
+            return snapshot
+
+    def inventory(self, snapshot: Snapshot) -> list[dict]:
+        uid = cluster_uid()
+        nodes = {n["metadata"]["name"]: n for n in snapshot.nodes}
+        grouped = defaultdict(list)
+        for row in snapshot.rows("dcgm"):
+            labels = row["metric"]
+            gpu = labels.get("UUID", labels.get("gpu_uuid", ""))
+            if gpu.startswith("GPU-"):
+                grouped[gpu].append(labels)
+        rows = []
+        catalog = load_catalog()
+        for gpu, labels in sorted(grouped.items()):
+            def unique(*names):
+                values = {label[name] for label in labels for name in names if label.get(name)}
+                return next(iter(values)) if len(values) == 1 else None
+            node_name = unique("Hostname", "node_name")
+            node = nodes.get(node_name, {})
+            node_labels = node.get("metadata", {}).get("labels", {})
+            instances = sorted({instance_id(label) for label in labels if instance_id(label)})
+            capability = node_labels.get(settings.KUBE_CAPABILITY_LABEL, "unmeasured" if instances else "full_gpu")
+            if capability not in {"full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured"}:
+                capability = "unmeasured"
+            metrics = normalize(snapshot.rows("dcgm"), snapshot.rows("timestamps"), catalog, gpu, capability)
+            memory = {r["standard_name"]: r["value"] for r in metrics if r["entity_scope"] == "physical_gpu" and r["availability"] == "available"}
+            memory_parts = [memory.get("gpu_framebuffer_" + kind + "_bytes") for kind in ("free", "used", "reserved")]
+            rows.append({
+                "cluster_uid": uid, "gpu_uuid": gpu, "gpu_index": unique("gpu"), "gpu_vendor": "nvidia",
+                "node_name": node_name, "gpu_model": unique("modelName", "gpu_model"),
+                "driver_version": unique("DCGM_FI_DRIVER_VERSION"), "pci_bus_id": unique("pci_bus_id"),
+                "memory_total_bytes": sum(memory_parts) if all(v is not None for v in memory_parts) else None,
+                "mig_mode": True if instances else None, "gpu_instance_ids": instances,
+                "allocation_mode": "mig" if instances else "physical", "entity_scope": "physical_gpu",
+                "capability_profile": capability, "status": "unknown", "allocation": absent(),
+                "identity_source": "dcgm_uuid", "identity_status": "EXACT", "source": "dcgm",
+                "as_of": iso(snapshot.observed_at), "observed_at": iso(snapshot.observed_at),
+                "metrics": metrics,
+            })
+        # KSM repeats across replicas; do not add replica values or invent UUIDs for a resource count.
+        resources = {re.sub(r"[^a-zA-Z0-9_]", "_", name): name for name in settings.PASSTHROUGH_RESOURCES}
+        passthrough = defaultdict(set)
+        for sample in snapshot.rows("ksm"):
+            labels = sample["metric"]
+            if labels.get("resource") not in resources or not labels.get("node"):
+                continue
+            try:
+                count = float(sample["value"][1])
+                if math.isfinite(count) and count >= 0 and count.is_integer():
+                    passthrough[(labels["node"], labels["resource"])].add(int(count))
+            except (ValueError, TypeError):
+                continue
+        for (node, resource), counts in sorted(passthrough.items()):
+            count = next(iter(counts)) if len(counts) == 1 else None
+            if count == 0:
+                continue
+            if count is None:
+                snapshot.reasons.add("DUPLICATE_SAMPLE_CONFLICT")
+            rows.append({
+                "cluster_uid": uid, "gpu_uuid": None, "gpu_index": None, "gpu_vendor": "nvidia",
+                "node_name": node, "gpu_model": None, "driver_version": None, "pci_bus_id": None,
+                "memory_total_bytes": None, "mig_mode": None, "gpu_instance_ids": [],
+                "allocation_mode": "passthrough", "entity_scope": "extended_resource",
+                "resource_name": resources[resource], "resource_count": count,
+                "capability_profile": "vm_passthrough", "status": "unknown", "allocation": absent(),
+                "guest": absent(), "identity_source": "absent", "identity_status": "SIGNAL_MISSING",
+                "source": "kube-state-metrics", "as_of": iso(snapshot.observed_at), "observed_at": iso(snapshot.observed_at),
+                "metrics": [],
+            })
+        return rows
+
+    def resolve(self, snapshot: Snapshot, gpu_uuid: str) -> tuple[dict, str | None]:
+        parent, child = gpu_uuid, None
+        if gpu_uuid.startswith("MIG-"):
+            matches = {(r["metric"].get("UUID"), instance_id(r["metric"])) for r in snapshot.rows("dcgm") if r["metric"].get("GPU_I_UUID") == gpu_uuid}
+            if len(matches) == 1:
+                parent, child = next(iter(matches))
+        for gpu in self.inventory(snapshot):
+            if gpu["gpu_uuid"] == parent:
+                return gpu, child
+        if "dcgm" not in snapshot.parts:
+            raise ApiError(503, "BACKEND_UNAVAILABLE", "GPU source unavailable", {"backend": "tsdb"})
+        raise ApiError(404, "GPU_NOT_FOUND", "GPU not found")
+
+    def anomalies(self, snapshot: Snapshot) -> list[dict]:
+        rows = []
+        for alert in snapshot.parts.get("alerts", QueryResult({"alerts": []})).data["alerts"]:
+            labels = alert.get("labels", {})
+            if not isinstance(labels, dict) or not isinstance(alert.get("activeAt"), str):
+                continue
+            if settings.PROMETHEUS_CLUSTER_ID and labels.get("cluster_id") != settings.PROMETHEUS_CLUSTER_ID:
+                continue
+            gpu = labels.get("UUID", labels.get("gpu_uuid"))
+            node = labels.get("Hostname", labels.get("node_name", labels.get("node")))
+            name = labels.get("alertname", "")
+            if not gpu and not node and not any(word in name.lower() for word in ("gpu", "dcgm", "hardware", "edac", "rasdaemon", "ipmi")):
+                continue
+            try:
+                detected = datetime.fromisoformat(alert["activeAt"].replace("Z", "+00:00"))
+                if detected.tzinfo is None:
+                    continue
+            except ValueError:
+                continue
+            rows.append({"cluster_uid": cluster_uid(), "gpu_uuid": gpu, "node_name": node,
+                         "severity": labels.get("severity", "info"), "reason": name,
+                         "source": "prometheus_rule", "state": alert.get("state"),
+                         "detected_at": detected.isoformat(), "resolved_at": None,
+                         "evidence_ref": None})
+        return sorted(rows, key=lambda r: (r["detected_at"], r["reason"], r["gpu_uuid"] or ""), reverse=True)
+
+    async def metrics(self, gpu_uuid: str, window: TimeRange, names: list[str] | None, scope: str | None, include_native: bool) -> tuple[list[dict], set[str]]:
+        catalog = load_catalog()
+        requested = set(names) if names else {m.standard_name for m in catalog}
+        unknown = requested - {m.standard_name for m in catalog}
+        if unknown:
+            raise ApiError(400, "UNKNOWN_STANDARD_NAME", "metric is not in the catalog", {"unknown": sorted(unknown)})
+        selected = [m for m in catalog if m.standard_name in requested]
+        aggregation = window.aggregation.value if window.aggregation else "raw"
+        if aggregation == "rate" and any(m.metric_type != "counter" for m in selected):
+            raise ApiError(400, "INVALID_PARAMETER", "rate requires counter metrics")
+        if aggregation not in {"raw", "last", "rate"} and any(m.metric_type == "counter" for m in selected):
+            raise ApiError(400, "INVALID_PARAMETER", "counter supports raw, last or rate")
+        start, end = window.start.timestamp(), window.end.timestamp()
+        if end - start > settings.METRICS_MAX_RANGE_SECONDS:
+            raise ApiError(400, "INVALID_TIME_RANGE", "metrics range exceeds maximum")
+        snapshot = await self.snapshot()
+        gpu, child = self.resolve(snapshot, gpu_uuid)
+        if child:
+            if scope == "physical_gpu":
+                raise ApiError(400, "INVALID_PARAMETER", "MIG UUID selects gpu_instance scope")
+            scope = "gpu_instance"
+        labels = {**cluster_labels(), "UUID": gpu["gpu_uuid"]}
+        expression = named(selector([m.vendor_mappings[0].metric_name for m in selected], labels))
+        source_expression = f"timestamp({expression})"
+        interval = max(m.source_collect_interval["M1"] for m in selected)
+        if aggregation == "rate":
+            terms = []
+            for m in selected:
+                name = m.vendor_mappings[0].metric_name
+                terms.append(f'label_replace(rate({selector([name], labels)}[{max(4 * interval, window.step or interval)}s]), "metric_name", {json.dumps(name)}, "", "")')
+            expression = " or ".join(terms)
+        results = await asyncio.gather(
+            self.tsdb.query_range(expression, start, end, window.step, interval),
+            self.tsdb.query_range(source_expression, start, end, window.step, interval),
+            return_exceptions=True,
+        )
+        reasons = set()
+        valid = []
+        for result in results:
+            if isinstance(result, Exception):
+                if not isinstance(result, ApiError) or result.status_code != 503:
+                    raise result
+                reasons.add("SOURCE_UNAVAILABLE")
+                valid.append([])
+            else:
+                reasons.update(result.reason_codes)
+                valid.append(result.data["result"])
+        rows = normalize(valid[0], valid[1], selected, gpu["gpu_uuid"], gpu["capability_profile"], entity_scope=scope, instance=child, include_native=include_native, source_available=not isinstance(results[0], Exception))
+        aggregate(rows, aggregation)
+        for row in rows:
+            row["step"] = max(window.step or interval, interval)
+            row["aggregation"] = aggregation
+            row["expected_sample_count"] = math.floor((end - start) / row["source_collect_interval"]) + 1
+            row["labels"]["cluster_id"] = settings.PROMETHEUS_CLUSTER_ID or cluster_uid()
+            if gpu["node_name"]:
+                row["labels"]["node_name"] = gpu["node_name"]
+            if aggregation == "rate":
+                row.update(unit=row["unit"] + "/s", value_origin="derived", reset_detected=None)
+            reasons.update(row["reason_codes"])
+        return rows, reasons
+
+
+def get_gpu_service(request: Request, principal: Principal = Depends(require_gpu_admin)) -> GPUService:
+    return request.app.state.gpus

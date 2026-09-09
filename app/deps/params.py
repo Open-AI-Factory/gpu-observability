@@ -1,7 +1,7 @@
 """Shared query-parameter dependencies (routing spec §5.2, §5.4)."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from fastapi import Query
@@ -37,6 +37,11 @@ def time_range(
     step: int | None = Query(None, ge=1, description="seconds; clamped to the source collect interval"),
     aggregation: Aggregation | None = Query(None),
 ) -> TimeRange:
+    for value in (start, end):
+        if value is not None and (value.tzinfo is None or value.utcoffset() != timedelta(0)):
+            raise ApiError(400, "INVALID_TIME_RANGE", "timestamps must include UTC timezone")
+    end = end or datetime.now(timezone.utc)
+    start = start or end - timedelta(hours=1)
     if start and end and start >= end:
         raise ApiError(400, "INVALID_TIME_RANGE", "start must be earlier than end", {"start": str(start), "end": str(end)})
     return TimeRange(start, end, step, aggregation)
