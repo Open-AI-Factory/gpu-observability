@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -95,4 +96,32 @@ def test_node_relist_watch_delete_and_expired_version():
             with pytest.raises(ValueError):
                 cache.apply_event({"type": "ERROR", "object": {"code": 410}})
             assert cache.version == ""
+    asyncio.run(run())
+
+
+def test_node_watch_task_cancels_and_closes_stream(monkeypatch):
+    monkeypatch.setattr(settings, "KUBE_TOKEN_FILE", "")
+    async def run():
+        received, closed = asyncio.Event(), asyncio.Event()
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield (json.dumps({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": "2"}}}) + "\n").encode()
+                received.set()
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                closed.set()
+
+        def respond(request):
+            if "watch" in request.url.params:
+                return httpx.Response(200, stream=Stream())
+            return httpx.Response(200, json={"metadata": {"resourceVersion": "1"}, "items": []})
+
+        async with httpx.AsyncClient(base_url="https://kube.example/", transport=httpx.MockTransport(respond)) as client:
+            cache = NodeCache(client)
+            cache.start()
+            await asyncio.wait_for(received.wait(), 1)
+            assert cache.version == "2" and cache.synced
+            await cache.stop()
+            assert cache.task.cancelled() and closed.is_set()
     asyncio.run(run())

@@ -1,4 +1,5 @@
 import time
+import asyncio
 from datetime import datetime, timezone
 
 import httpx
@@ -240,3 +241,12 @@ def test_configured_capability_does_not_require_cluster_mutation(monkeypatch, gp
     assert data["capability_profile"] == "mig_dcp_off"
     missing = next(row for row in data["metrics"] if row["standard_name"] == "gpu_tensor_pipe_active_ratio")
     assert missing["missing_reason"] == "disabled_by_policy"
+
+
+def test_concurrent_inventory_requests_share_one_refresh(gpu_api):
+    client, _, control, service = gpu_api
+    async def read():
+        return await asyncio.gather(*(service.snapshot() for _ in range(10)))
+    results = client.portal.call(read)
+    assert all(result is results[0] for result in results)
+    assert len(control["calls"]) == 4
