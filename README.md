@@ -48,6 +48,8 @@ pytest
 
 `/nodes`는 전체 Node 목록과 `cluster_id/capability_profile/gpu_vendor` 필터·pagination, `/nodes/{name}`은 OS·kernel·runtime·조건·자원·GPU 요약을 제공합니다. Node watch가 연결되면 Kubernetes UID와 자원 값을 우선하며, KSM fallback의 UID는 `null`이고 `identity_status=DERIVED`입니다.
 
+`/topologies/{cluster_id}`는 현재 inventory와 `OBS_TOPOLOGY_SNAPSHOT_PATH`의 실측 JSON을 조합합니다. 형식은 `gpuorc.topology.v1`이며 `cluster_uid/version/captured_at/gpus/edges`를 포함합니다([검증 모델](./app/adapters/topology.py)). API 요청은 GPU 명령을 실행하지 않습니다. 기본 갱신 기대는 1일(`OBS_TOPOLOGY_MAX_AGE_SECONDS`)이며 경과 시 `stale`, 미설정은 빈 hardware edges와 `partial`입니다. `version` 일치 조회와 ETag `304`를 지원합니다. 미측정 NVLink·NIC·bandwidth는 결측으로 표시합니다. `.env`의 snapshot 경로를 바꾸면 서버를 재시작합니다.
+
 - `OBS_CLUSTER_UID`, `OBS_PROMETHEUS_URL`을 설정합니다. 단일 원천의 alias는 `OBS_CLUSTER_ALIASES`, 다중 클러스터 TSDB의 필수 matcher는 `OBS_PROMETHEUS_CLUSTER_ID`입니다.
 - GPU 경로는 PG 소유 관계 구현 전까지 `obs.admin`만 허용합니다. `obs.read`만 있으면 원천 호출 전에 `403 TENANT_BINDING_MISSING`입니다. catalog는 `obs.read`로 조회합니다.
 - `OBS_KUBE_API_URL`을 설정하면 Node list/watch 캐시를 사용합니다. capability는 `OBS_NODE_CAPABILITY_PROFILES` JSON(`node_name`→profile), `OBS_KUBE_CAPABILITY_LABEL`의 Node label 순으로 적용합니다. instance 라벨만 있고 정책 설정이 없으면 `unmeasured`이며 `PROF_*` 부재만으로 DCP OFF를 추정하지 않습니다. 토큰·CA 파일은 환경변수로 주입합니다.
