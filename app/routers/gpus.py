@@ -65,14 +65,20 @@ async def get_gpu(gpu_uuid: str, request: Request, service: GPUService = Depends
 
 
 @router.get("/{gpu_uuid}/metrics", response_model=Envelope)
-def gpu_metrics(
+async def gpu_metrics(
     gpu_uuid: str,
+    request: Request,
     metric: list[str] | None = Query(None, description="standard_name, repeatable"),
     entity_scope: str | None = Query(None, pattern="^(physical_gpu|gpu_instance)$"),
-    include_native: bool = False,
+    include_native: bool = True,
     window: TimeRange = Depends(time_range),
+    service: GPUService = Depends(get_gpu_service),
 ) -> Envelope:
-    not_implemented("gpus.metrics")
+    rows, reasons = await service.metrics(gpu_uuid, window, metric, entity_scope, include_native)
+    status = "partial" if reasons or any(row["availability"] != "available" for row in rows) else "available"
+    if reasons == {"STALE_SAMPLE"}:
+        status = "stale"
+    return envelope(rows, request=request, status=status, reason_codes=sorted(reasons), sources=["dcgm"])
 
 
 @router.get("/{gpu_uuid}/instances", response_model=Envelope)

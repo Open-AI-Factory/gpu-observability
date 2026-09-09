@@ -1,4 +1,5 @@
 import time
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -55,7 +56,8 @@ def gpu_api(monkeypatch):
         else:
             result = dcgm
         if request.url.path.endswith("/query_range"):
-            result = [{"metric": row["metric"], "values": [[float(request.url.params["start"]), row["value"][1]]]} for row in result]
+            start = float(request.url.params["start"])
+            result = [{"metric": row["metric"], "values": [[start, str(start) if expression.startswith("timestamp(") else row["value"][1]]]} for row in result]
         kind = "matrix" if request.url.path.endswith("/query_range") else "vector"
         return httpx.Response(200, json={"status": "success", "data": {"resultType": kind, "result": result}})
 
@@ -150,3 +152,50 @@ def test_summary_keeps_physical_mig_and_resources_separate(gpu_api):
     assert data["total_gpus"] == 2 and data["faulted_gpus"] == 1
     assert data["avg_utilization_ratio"] == 0 and data["utilization_sampled_gpus"] == 1
     assert data["allocated_gpus"] is None and data["available_gpus"] is None
+
+
+def test_metrics_range_clamp_mapping_and_raw_label_privacy(gpu_api):
+    client, auth, control, _ = gpu_api
+    params = {"start": datetime.fromtimestamp(control["now"] - 120, timezone.utc).isoformat(), "end": datetime.fromtimestamp(control["now"], timezone.utc).isoformat(), "step": 5, "metric": "gpu_utilization_ratio", "include_native": "false"}
+    r = client.get("/api/v1/gpus/GPU-a/metrics", params=params, headers=auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    row = body["data"][0]
+    assert row["points"][0][1] == 0 and row["step"] == 30
+    assert row["availability"] == "available"
+    assert row["source_timestamps"][0][1] == row["points"][0][0]
+    assert row["timestamp_semantics"] == "evaluation_time"
+    assert "metric_name" not in row and "do-not-expose" not in r.text
+    assert "STEP_CLAMPED" in body["quality"]["reason_codes"]
+    queries = [req for req in control["calls"] if req.url.path.endswith("query_range")]
+    assert len(queries) == 2 and all(req.url.params["step"] == "30" for req in queries)
+
+
+@pytest.mark.parametrize("params,code", [
+    ({"metric": "unknown"}, "UNKNOWN_STANDARD_NAME"),
+    ({"metric": "gpu_power_watts", "aggregation": "rate"}, "INVALID_PARAMETER"),
+    ({"metric": "gpu_energy_joules_total", "aggregation": "mean"}, "INVALID_PARAMETER"),
+    ({"start": "2026-01-01T00:00:00Z", "end": "2026-01-09T00:00:00Z"}, "INVALID_TIME_RANGE"),
+    ({"start": "2026-01-01T00:00:00", "end": "2026-01-01T01:00:00Z"}, "INVALID_TIME_RANGE"),
+])
+def test_metrics_invalid_inputs_do_not_query_sources(gpu_api, params, code):
+    client, auth, control, _ = gpu_api
+    r = client.get("/api/v1/gpus/GPU-a/metrics", params=params, headers=auth)
+    assert r.status_code == 400 and r.json()["code"] == code
+    assert control["calls"] == []
+
+
+def test_rate_uses_prometheus_reset_aware_rate(gpu_api):
+    client, auth, control, _ = gpu_api
+    r = client.get("/api/v1/gpus/GPU-a/metrics?metric=gpu_energy_joules_total&aggregation=rate", headers=auth)
+    assert r.status_code == 200
+    queries = [req.url.params["query"] for req in control["calls"] if req.url.path.endswith("query_range")]
+    assert "rate(" in queries[0] and "[120s]" in queries[0]
+    assert r.json()["data"][0]["unit"] == "J/s"
+
+
+def test_gauge_aggregate_does_not_double_count_repeated_source_samples():
+    from app.services.metrics import aggregate
+    row = {"metric_type": "gauge", "points": [[100, 2], [115, 2], [130, 4]], "source_timestamps": [[100, 100], [115, 100], [130, 130]]}
+    aggregate([row], "mean")
+    assert row["value"] == 3

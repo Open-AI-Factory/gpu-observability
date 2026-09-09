@@ -49,12 +49,13 @@ def test_literal_segment_wins_over_path_param():
 
 
 def test_time_range_validation():
-    token = login("viewer", "viewer")
-    r = client.get(
-        "/api/v1/gpus/GPU-abc/metrics",
-        params={"start": "2026-09-09T02:00:00Z", "end": "2026-09-09T01:00:00Z"},
-        headers=bearer(token),
-    )
+    token = login("admin", "admin")
+    with TestClient(app) as started:
+        r = started.get(
+            "/api/v1/gpus/GPU-abc/metrics",
+            params={"start": "2026-09-09T02:00:00Z", "end": "2026-09-09T01:00:00Z"},
+            headers=bearer(token),
+        )
     assert r.status_code == 400
     assert r.json()["code"] == "INVALID_TIME_RANGE"
 
