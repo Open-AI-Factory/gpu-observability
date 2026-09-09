@@ -6,13 +6,15 @@ JWT library: joserfc (successor of the deprecated authlib.jose).
 """
 
 import time
+import math
+from threading import Lock
 from typing import Any
 
 import httpx
 from fastapi import Depends
 from fastapi.security import OAuth2PasswordBearer
 from joserfc import jwt
-from joserfc.errors import JoseError
+from joserfc.errors import JoseError, InvalidKeyIdError
 from joserfc.jwk import KeySet, OctKey
 
 from app import settings
@@ -30,7 +32,8 @@ SCOPES = {
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX}/auth/token", scopes=SCOPES)
 
-_jwks_cache: dict[str, Any] = {"keys": None, "fetched_at": 0.0}
+_jwks_cache: dict[str, Any] = {"keys": None, "url": None, "fetched_at": 0.0, "attempted_at": 0.0}
+_jwks_lock = Lock()
 
 
 def dev_key() -> OctKey:
@@ -38,34 +41,55 @@ def dev_key() -> OctKey:
 
 
 def _jwks(force: bool = False) -> KeySet:
-    now = time.time()
-    if force or _jwks_cache["keys"] is None or now - _jwks_cache["fetched_at"] > settings.OIDC_JWKS_CACHE_SECONDS:
-        if not settings.OIDC_JWKS_URL:
-            raise ApiError(503, "BACKEND_UNAVAILABLE", "OIDC issuer is not configured", {"backend": "oidc"})
+    with _jwks_lock:
+        now = time.monotonic()
+        url = settings.OIDC_JWKS_URL
+        cached = _jwks_cache["keys"] if _jwks_cache["url"] == url else None
+        age = now - _jwks_cache["fetched_at"]
+        if cached is not None and age < settings.OIDC_JWKS_CACHE_SECONDS and not force:
+            return cached
+        if _jwks_cache["url"] == url and now - _jwks_cache["attempted_at"] < 30:
+            if cached is not None and age < settings.OIDC_JWKS_CACHE_SECONDS:
+                return cached
+            raise ApiError(503, "BACKEND_UNAVAILABLE", "OIDC JWKS temporarily unavailable", {"backend": "oidc"})
+        _jwks_cache.update(url=url, attempted_at=now, keys=cached)
         try:
-            resp = httpx.get(settings.OIDC_JWKS_URL, timeout=5.0)
+            resp = httpx.get(url, timeout=5.0)
             resp.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise ApiError(503, "BACKEND_UNAVAILABLE", "cannot fetch OIDC JWKS", {"backend": "oidc", "error": str(exc)}) from exc
-        _jwks_cache["keys"] = KeySet.import_key_set(resp.json())
-        _jwks_cache["fetched_at"] = now
-    return _jwks_cache["keys"]
+            body = resp.json()
+            if not isinstance(body, dict) or not isinstance(body.get("keys"), list) or not body["keys"]:
+                raise ValueError("invalid JWKS")
+            keys = KeySet.import_key_set(body)
+        except (httpx.HTTPError, JoseError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ApiError(503, "BACKEND_UNAVAILABLE", "cannot load OIDC JWKS", {"backend": "oidc"}) from exc
+        _jwks_cache.update(keys=keys, fetched_at=now)
+        return keys
+
+
+def validate_auth_mode() -> None:
+    if settings.AUTH_MODE not in {"dev", "oidc"}:
+        raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid authentication mode")
+    if settings.AUTH_MODE == "oidc" and not all((settings.OIDC_ISSUER, settings.OIDC_AUDIENCE, settings.OIDC_JWKS_URL)):
+        raise ApiError(503, "BACKEND_UNAVAILABLE", "OIDC is not configured", {"backend": "oidc"})
 
 
 def _decode(token: str) -> dict[str, Any]:
+    validate_auth_mode()
     if settings.AUTH_MODE == "dev":
         keys: list[Any] = [dev_key()]
         algorithms = ["HS256"]
         registry = jwt.JWTClaimsRegistry(
             iss={"essential": True, "value": settings.DEV_ISSUER},
             aud={"essential": True, "value": settings.DEV_AUDIENCE},
+            sub={"essential": True}, exp={"essential": True},
         )
     else:
         keys = [_jwks(), None]  # None = refresh JWKS once (key rotation)
-        algorithms = ["RS256", "ES256"]
+        algorithms = ["RS256"]
         registry = jwt.JWTClaimsRegistry(
             iss={"essential": True, "value": settings.OIDC_ISSUER},
             aud={"essential": True, "value": settings.OIDC_AUDIENCE},
+            sub={"essential": True}, exp={"essential": True},
         )
     last: Exception | None = None
     for i, key in enumerate(keys):
@@ -74,24 +98,41 @@ def _decode(token: str) -> dict[str, Any]:
         try:
             decoded = jwt.decode(token, key, algorithms=algorithms)
             registry.validate(decoded.claims)
+            exp = decoded.claims["exp"]
+            if not decoded.claims["sub"] or isinstance(exp, bool) or not math.isfinite(exp) or exp <= time.time():
+                raise ValueError("invalid subject or expiry")
             return dict(decoded.claims)
-        except (JoseError, ValueError) as exc:
+        except InvalidKeyIdError as exc:
             last = exc
-            if i == len(keys) - 1:
-                break
+        except (JoseError, ValueError, TypeError) as exc:
+            last = exc
+            break
     raise ApiError(401, "INVALID_TOKEN", "token verification failed", {"error": type(last).__name__}, {"WWW-Authenticate": "Bearer"})
 
 
 def _scopes_from(claims: dict[str, Any]) -> set[str]:
     scopes = set((claims.get("scope") or "").split())
     roles = list((claims.get("realm_access") or {}).get("roles") or [])
-    for client in (claims.get("resource_access") or {}).values():
-        roles += list((client or {}).get("roles") or [])
-    scopes |= {r for r in roles if r.startswith("obs.")}
-    return scopes
+    client = (claims.get("resource_access") or {}).get(settings.OIDC_CLIENT_ID) or {}
+    roles += list(client.get("roles") or [])
+    scopes |= set(roles)
+    return scopes & SCOPES.keys()
 
 
 def principal_from_claims(claims: dict[str, Any]) -> Principal:
+    for field in ("scope", "preferred_username", "username", "client_id"):
+        if field in claims and not isinstance(claims[field], str):
+            raise ValueError("invalid claim type")
+    for field in ("namespaces", "groups"):
+        if field in claims and (not isinstance(claims[field], list) or not all(isinstance(n, str) for n in claims[field])):
+            raise ValueError("invalid namespace claim")
+    realm = claims.get("realm_access", {})
+    clients = claims.get("resource_access", {})
+    if not isinstance(realm, dict) or not isinstance(clients, dict):
+        raise ValueError("invalid role claims")
+    for access in (realm, clients.get(settings.OIDC_CLIENT_ID, {})):
+        if not isinstance(access, dict) or not isinstance(access.get("roles", []), list) or not all(isinstance(r, str) for r in access.get("roles", [])):
+            raise ValueError("invalid roles")
     username = claims.get("preferred_username") or claims.get("username") or str(claims.get("sub", ""))
     namespaces = claims.get("namespaces") or claims.get("groups") or []
     return Principal(
@@ -106,7 +147,10 @@ def principal_from_claims(claims: dict[str, Any]) -> Principal:
 
 
 def get_principal(token: str = Depends(oauth2_scheme)) -> Principal:
-    return principal_from_claims(_decode(token))
+    try:
+        return principal_from_claims(_decode(token))
+    except (ValueError, TypeError) as exc:
+        raise ApiError(401, "INVALID_TOKEN", "invalid token claims", headers={"WWW-Authenticate": "Bearer"}) from exc
 
 
 def require(*scopes: str):

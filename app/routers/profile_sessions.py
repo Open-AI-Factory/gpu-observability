@@ -16,7 +16,7 @@ def create_session(body: ProfileSessionCreate) -> Envelope:
     not_implemented("profile_sessions.create (M2/M3 entry)")
 
 
-@router.get("", response_model=Envelope)
+@router.get("", response_model=Envelope, dependencies=[Depends(require("obs.read"))])
 def list_sessions(
     workload_id: str | None = None,
     run_id: str | None = None,
@@ -29,7 +29,7 @@ def list_sessions(
     not_implemented("profile_sessions.list")
 
 
-@router.get("/{session_id}", response_model=Envelope)
+@router.get("/{session_id}", response_model=Envelope, dependencies=[Depends(require("obs.read"))])
 def get_session(session_id: str) -> Envelope:
     not_implemented("profile_sessions.get")
 

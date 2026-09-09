@@ -1,4 +1,13 @@
 from fastapi.testclient import TestClient
+import time
+
+import httpx
+import pytest
+from joserfc import jwt
+from joserfc.jwk import RSAKey
+
+from app import settings
+from app.deps import auth
 
 from app.main import app
 from tests.test_smoke import bearer, login
@@ -73,3 +82,87 @@ def test_tampered_token_is_rejected():
     r = client.get("/api/v1/clusters", headers=bearer(token[:-2] + "xx"))
     assert r.status_code == 401
     assert r.json()["code"] == "INVALID_TOKEN"
+
+
+def signed_claims(**changes):
+    claims = {"iss": settings.DEV_ISSUER, "aud": settings.DEV_AUDIENCE, "sub": "test", "exp": int(time.time()) + 600, "scope": "obs.read"}
+    claims.update(changes)
+    return {k: v for k, v in claims.items() if v is not None}
+
+
+@pytest.mark.parametrize("changes", [{"exp": None}, {"sub": None}, {"sub": ""}, {"exp": 1}, {"exp": float("nan")}, {"aud": "wrong"}, {"iss": "wrong"}, {"scope": []}, {"groups": "namespace"}, {"realm_access": {"roles": "obs.admin"}}])
+def test_required_claims_and_types(changes):
+    token = jwt.encode({"alg": "HS256"}, signed_claims(**changes), auth.dev_key())
+    r = client.get("/api/v1/auth/me", headers=bearer(token))
+    assert r.status_code == 401, r.text
+
+
+def test_client_roles_do_not_cross_audiences():
+    principal = auth.principal_from_claims(signed_claims(resource_access={"another-api": {"roles": ["obs.admin"]}, settings.OIDC_CLIENT_ID: {"roles": ["obs.profile.upload"]}}))
+    assert principal.scopes == {"obs.read", "obs.profile.upload"}
+
+
+@pytest.mark.parametrize("scope,path,body", [
+    ("obs.scheduler.resolve", "/scheduler/profiles:resolve", {"request_id": "r", "workload_signature": {}, "candidates": []}),
+    ("obs.profile.upload", "/profile-sessions/ps-1/metrics", []),
+    ("obs.profile.write", "/profile-sessions", {"workload_id": "w", "mode": "detailed", "trigger_source": "user_api"}),
+])
+def test_dedicated_scope_does_not_require_read(scope, path, body):
+    token = login("admin", "admin", scopes=scope)
+    assert client.post("/api/v1" + path, headers=bearer(token), json=body).status_code == 501
+    assert client.get("/api/v1/clusters", headers=bearer(token)).status_code == 403
+
+
+def test_event_scope_does_not_require_read():
+    assert client.get("/api/v1/events", headers=bearer(login("admin", "admin", scopes="obs.events.pull"))).status_code == 501
+
+
+def test_token_is_not_cacheable():
+    r = client.post("/api/v1/auth/token", data={"username": "viewer", "password": "viewer"})
+    assert r.headers["Cache-Control"] == "no-store"
+    assert r.headers["Pragma"] == "no-cache"
+
+
+def configure_oidc(monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_MODE", "oidc")
+    monkeypatch.setattr(settings, "OIDC_ISSUER", "https://issuer.example")
+    monkeypatch.setattr(settings, "OIDC_JWKS_URL", "https://issuer.example/keys")
+    monkeypatch.setattr(settings, "OIDC_TOKEN_URL", "https://issuer.example/token")
+    monkeypatch.setattr(auth, "_jwks_cache", {"keys": None, "url": None, "fetched_at": 0.0, "attempted_at": 0.0})
+
+
+def test_oidc_rotation_and_no_refresh_for_expiry(monkeypatch):
+    configure_oidc(monkeypatch)
+    first = RSAKey.generate_key(2048, parameters={"kid": "first"})
+    second = RSAKey.generate_key(2048, parameters={"kid": "second"})
+    calls = []
+
+    def fetch(url, **kwargs):
+        calls.append(url)
+        key = first if len(calls) == 1 else second
+        return httpx.Response(200, json={"keys": [key.as_dict(private=False)]}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(auth.httpx, "get", fetch)
+    claims = signed_claims(iss=settings.OIDC_ISSUER, aud=settings.OIDC_AUDIENCE)
+    encoded = lambda key, c: jwt.encode({"alg": "RS256", "kid": key.kid}, c, key)
+    assert client.get("/api/v1/auth/me", headers=bearer(encoded(first, claims))).status_code == 200
+    auth._jwks_cache["attempted_at"] -= 31
+    assert client.get("/api/v1/auth/me", headers=bearer(encoded(second, claims))).status_code == 200
+    assert len(calls) == 2
+    assert client.get("/api/v1/auth/me", headers=bearer(encoded(second, {**claims, "exp": 1}))).status_code == 401
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("status,body,expected", [(503, "upstream secret", 503), (200, {}, 503), (400, {"error": "invalid_grant", "error_description": "secret"}, 401), (400, {"error": "invalid_client"}, 503)])
+def test_oidc_errors_are_sanitized(monkeypatch, status, body, expected):
+    configure_oidc(monkeypatch)
+    from app.routers import auth as routes
+    monkeypatch.setattr(routes.httpx, "post", lambda url, **kwargs: httpx.Response(status, json=body, request=httpx.Request("POST", url)))
+    r = client.post("/api/v1/auth/token", data={"username": "u", "password": "p"})
+    assert r.status_code == expected
+    assert "secret" not in r.text
+
+
+def test_invalid_mode_fails_closed(monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_MODE", "typo")
+    assert client.post("/api/v1/auth/token", data={"username": "u", "password": "p"}).status_code == 503

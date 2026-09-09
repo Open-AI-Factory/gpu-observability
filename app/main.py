@@ -1,8 +1,8 @@
 """FastAPI application entry point.
 
 Layout (routing spec §3/§7): operational endpoints at root, everything else under /api/v1.
-Auth is a dependency layer: every /api/v1 router except /auth requires a valid JWT with
-obs.read; write/bulk routes add their own scope. Middleware handles correlation ids only.
+Auth is a dependency layer: read routes require obs.read, dedicated routes their own scope.
+Middleware handles correlation ids only.
 """
 
 from fastapi import Depends, FastAPI
@@ -51,13 +51,13 @@ for r in (
     gpus.router,
     workloads.router,
     runs.router,
-    profile_sessions.router,
     diagnosis.router,
     correlation.router,
     ai_platforms.router,
     platform_products.router,
-    scheduler.router,
-    events.router,
     catalog.router,
 ):
     app.include_router(r, prefix=API_PREFIX, dependencies=READ)
+
+for r in (profile_sessions.router, scheduler.router, events.router):
+    app.include_router(r, prefix=API_PREFIX)
