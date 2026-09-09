@@ -213,3 +213,30 @@ def test_anomalies_literal_route_filters_time_and_keeps_unattributed_alert(gpu_a
     r = client.get("/api/v1/gpus/anomalies", params={**params, "node_name": "node-a", "severity": "critical"}, headers=auth)
     assert [row["gpu_uuid"] for row in r.json()["data"]] == ["GPU-a"]
     assert client.get("/api/v1/gpus/anomalies", params={**params, "start": "2026-09-09T00:50:00Z"}, headers=auth).json()["data"] == []
+
+
+def test_summary_does_not_turn_empty_dcgm_into_zero_devices(gpu_api):
+    client, auth, control, _ = gpu_api
+    control["dcgm"].clear()
+    data = client.get("/api/v1/clusters/test/gpu-summary", headers=auth).json()["data"]
+    assert data["total_gpus"] is None and data["faulted_gpus"] is None
+    assert data["field_quality"]["total_gpus"]["availability"] == "absent"
+    assert data["inventory_counts"]["passthrough_resource"] == 2
+
+
+def test_stable_cluster_matcher_is_injected(monkeypatch, gpu_api):
+    client, auth, control, _ = gpu_api
+    monkeypatch.setattr(settings, "PROMETHEUS_CLUSTER_ID", 'cluster-"alias')
+    assert client.get("/api/v1/gpus", headers=auth).status_code == 200
+    queries = [req.url.params["query"] for req in control["calls"] if req.url.path.endswith("query")]
+    assert all('cluster_id="cluster-\\\"alias"' in query for query in queries)
+
+
+def test_configured_capability_does_not_require_cluster_mutation(monkeypatch, gpu_api):
+    client, auth, _, service = gpu_api
+    service.nodes.nodes.clear()
+    monkeypatch.setattr(settings, "NODE_CAPABILITY_PROFILES", {"node-b": "mig_dcp_off"})
+    data = client.get("/api/v1/gpus/GPU-b", headers=auth).json()["data"]
+    assert data["capability_profile"] == "mig_dcp_off"
+    missing = next(row for row in data["metrics"] if row["standard_name"] == "gpu_tensor_pipe_active_ratio")
+    assert missing["missing_reason"] == "disabled_by_policy"

@@ -31,7 +31,8 @@ def named(expression: str) -> str:
 
 def check_query(expression: str) -> None:
     # This is a guard for our own templates, not a PromQL parser or a public query firewall.
-    if re.search(r"\bcoalesce\s*\(|\bvector\s*\(\s*[+\-]?0(?:\.0*)?\s*\)", expression, re.I):
+    constants = re.findall(r"\bvector\s*\(\s*([+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?)\s*\)", expression, re.I)
+    if re.search(r"\bcoalesce\s*\(", expression, re.I) or any(float(value) == 0 for value in constants):
         raise ApiError(400, "INVALID_PARAMETER", "queries may not fill missing values with zero")
 
 
@@ -72,6 +73,8 @@ class TSDB:
         key = {"targets": "activeTargets", "alerts": "alerts"}.get(endpoint)
         if key and (not isinstance(data.get(key), list) or not all(isinstance(r, dict) for r in data[key])):
             raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid TSDB metadata", {"backend": "tsdb"})
+        if endpoint == "alerts" and any(not isinstance(row.get("labels"), dict) or not all(isinstance(v, str) for v in row["labels"].values()) or not isinstance(row.get("activeAt"), str) for row in data["alerts"]):
+            raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid TSDB alert", {"backend": "tsdb"})
         reasons = ["UPSTREAM_WARNING"] if body.get("warnings") or body.get("infos") else []
         return QueryResult(data, reasons)
 

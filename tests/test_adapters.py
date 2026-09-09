@@ -27,7 +27,7 @@ def test_tsdb_clamps_step_and_preserves_zero_and_missing():
     assert requests[0].url.params["step"] == "30"
 
 
-@pytest.mark.parametrize("query", ["a or vector(0)", "a OR on() vector(0.0)", "coalesce(a, 0)"])
+@pytest.mark.parametrize("query", ["a or vector(0)", "a OR on() vector(0.0)", "coalesce(a, 0)", "a or vector(-0e+1)"])
 def test_zero_fill_is_rejected(query):
     with pytest.raises(ApiError) as exc:
         check_query(query)

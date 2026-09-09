@@ -26,7 +26,7 @@ MISSING_REASON = (
 )
 AVAILABILITY = ("available", "degraded", "absent")
 IDENTITY_STATUS = ("EXACT", "DERIVED", "IDENTITY_AMBIGUOUS", "RELATION_MISSING", "SIGNAL_MISSING", "NOT_APPLICABLE", "UNSUPPORTED")
-IDENTITY_SOURCE = ("issued", "derived_owner_name", "derived_pod_name", "fallback_pod_uid", "fallback_owner_uid", "absent")
+IDENTITY_SOURCE = ("issued", "derived_owner_name", "derived_pod_name", "fallback_pod_uid", "fallback_owner_uid", "dcgm_uuid", "absent")
 CAPABILITY_PROFILE = ("full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured")
 WORKLOAD_STATUS = ("Pending", "Scheduled", "Initializing", "Running", "Profiling", "ResourceWait", "Completed", "Failed", "Stopped", "Evicted")
 WORKLOAD_REASON = ("ImagePullBackOff", "CrashLoopBackOff", "GPUUnavailable", "InsufficientGPU", "OOMKilled", "CUDAError", "NCCLError", "XIDError", "Preempted", "NodeNotReady", "UserStopped")

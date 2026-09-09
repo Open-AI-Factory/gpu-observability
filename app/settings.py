@@ -1,6 +1,7 @@
 """Runtime settings. Every value comes from the environment; no cluster-specific constant lives in code."""
 
 import os
+import json
 
 API_PREFIX = "/api/v1"
 SCHEMA_VERSION = "gpuorc.api.v1"  # envelope contract version (record schemas carry their own)
@@ -26,6 +27,9 @@ KUBE_API_URL = os.getenv("OBS_KUBE_API_URL", "")
 KUBE_TOKEN_FILE = os.getenv("OBS_KUBE_TOKEN_FILE", "")
 KUBE_CA_FILE = os.getenv("OBS_KUBE_CA_FILE", "")
 KUBE_CAPABILITY_LABEL = os.getenv("OBS_KUBE_CAPABILITY_LABEL", "gpuorc.io/capability-profile")
+NODE_CAPABILITY_PROFILES = json.loads(os.getenv("OBS_NODE_CAPABILITY_PROFILES", "{}"))
+if not isinstance(NODE_CAPABILITY_PROFILES, dict) or any(not isinstance(node, str) or profile not in {"full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured"} for node, profile in NODE_CAPABILITY_PROFILES.items()):
+    raise ValueError("OBS_NODE_CAPABILITY_PROFILES must map node names to capability profiles")
 PASSTHROUGH_RESOURCES = tuple(filter(None, os.getenv("OBS_PASSTHROUGH_RESOURCES", "").split(",")))
 
 # --- paging --------------------------------------------------------------------

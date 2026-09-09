@@ -23,11 +23,13 @@ class Loki:
             raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid Loki response", {"backend": "loki"})
         count = 0
         for stream in data["result"]:
-            if not isinstance(stream, dict) or not isinstance(stream.get("stream"), dict) or not isinstance(stream.get("values"), list):
+            if not isinstance(stream, dict) or not isinstance(stream.get("stream"), dict) or not all(isinstance(v, str) for v in stream["stream"].values()) or not isinstance(stream.get("values"), list):
                 raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid Loki stream", {"backend": "loki"})
             for row in stream["values"]:
                 if not isinstance(row, list) or len(row) not in (2, 3) or not isinstance(row[0], str) or not row[0].isdigit() or not isinstance(row[1], str):
                     raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid Loki entry", {"backend": "loki"})
+                if len(row) == 3 and (not isinstance(row[2], dict) or not all(isinstance(v, str) for v in row[2].values())):
+                    raise ApiError(503, "BACKEND_UNAVAILABLE", "invalid Loki metadata", {"backend": "loki"})
             count += len(stream["values"])
         if count > limit:
             raise ApiError(429, "SERIES_LIMIT_EXCEEDED", "Loki result exceeds line limit", headers={"Retry-After": "30"})

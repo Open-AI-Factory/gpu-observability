@@ -72,7 +72,11 @@ class NodeCache:
             raise ValueError("watch status error")
         metadata = obj["metadata"]
         version = metadata["resourceVersion"]
+        if not isinstance(version, str) or (kind != "BOOKMARK" and not isinstance(metadata.get("uid"), str)):
+            raise ValueError("invalid watch metadata")
         if kind in {"ADDED", "MODIFIED"}:
+            if not isinstance(metadata.get("name"), str) or (metadata["uid"] not in self.nodes and len(self.nodes) >= settings.TSDB_MAX_SERIES):
+                raise ValueError("invalid node or cache limit")
             self.nodes[metadata["uid"]] = obj
         elif kind == "DELETED":
             self.nodes.pop(metadata["uid"], None)

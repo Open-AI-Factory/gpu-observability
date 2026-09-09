@@ -43,7 +43,7 @@ def normalize(
         for evaluated, value in samples(row):
             try:
                 stamp = float(value)
-                if math.isfinite(stamp):
+                if math.isfinite(stamp) and stamp <= evaluated:
                     source_times[(label_key(row["metric"]), evaluated)] = stamp
             except (ValueError, TypeError):
                 continue
@@ -106,7 +106,8 @@ def normalize(
                 "standard_name": metric.standard_name, "unit": metric.unit,
                 "metric_type": metric.metric_type, "entity_scope": scope, "labels": labels,
                 "points": normalized, "source_timestamps": source_stamps,
-                "timestamp_semantics": "evaluation_time", "value": normalized[-1][1] if normalized else None,
+                "timestamp_semantics": "evaluation_time", "source_timestamp_semantics": "prometheus_sample_time",
+                "value": normalized[-1][1] if normalized else None,
                 "availability": availability, "missing_reason": missing if availability == "absent" else None,
                 "value_origin": "measured", "semantic_equivalence": "exact",
                 "source": mapping.source, "source_collect_interval": interval,

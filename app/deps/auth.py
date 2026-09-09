@@ -22,7 +22,7 @@ from app.schemas.auth import Principal
 from app.schemas.errors import ApiError
 
 SCOPES = {
-    "obs.read": "모든 GET 조회 (tenant filter 적용)",
+    "obs.read": "일반 GET 조회 (tenant filter 적용)",
     "obs.profile.write": "profile-sessions 등록·종료",
     "obs.profile.upload": "profile-sessions/{id}/metrics 업로드 (1세부)",
     "obs.scheduler.resolve": "scheduler/profiles:resolve (FGS)",

@@ -5,7 +5,7 @@ import json
 import math
 import re
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -45,6 +45,17 @@ def absent(reason: str = "not_instrumented") -> dict:
     return {"value": None, "availability": "absent", "missing_reason": reason}
 
 
+def nvidia_catalog():
+    result = []
+    for metric in load_catalog():
+        mappings = [m for m in metric.vendor_mappings if m.vendor == "nvidia" and m.source == "dcgm"]
+        if mappings:
+            result.append(metric.model_copy(update={"vendor_mappings": mappings}))
+    if not result:
+        raise ApiError(503, "BACKEND_UNAVAILABLE", "NVIDIA catalog is not configured", {"backend": "catalog"})
+    return result
+
+
 def iso(stamp: float | None) -> str | None:
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp is not None else None
 
@@ -75,7 +86,7 @@ class GPUService:
             now = time.time()
             if self.cached is not None and now - self.cached.observed_at < settings.GPU_CACHE_SECONDS:
                 return self.cached
-            metrics = load_catalog()
+            metrics = nvidia_catalog()
             expression = named(selector([m.vendor_mappings[0].metric_name for m in metrics], cluster_labels()))
             calls = {
                 "dcgm": self.tsdb.query(expression, now),
@@ -98,11 +109,13 @@ class GPUService:
                     snapshot.parts[name] = result
                     self.saved[name] = (now, result)
                     snapshot.reasons.update(result.reason_codes)
-            snapshot.nodes, available, _ = self.nodes.snapshot()
+            snapshot.nodes, available, node_observed = self.nodes.snapshot()
             if self.nodes.client is not None and not available:
                 snapshot.reasons.add("SOURCE_UNAVAILABLE")
+                if node_observed is None or now - node_observed > settings.GPU_CACHE_STALE_SECONDS:
+                    snapshot.nodes = []
                 snapshot.stale |= bool(snapshot.nodes)
-            if not ({"dcgm", "ksm"} & snapshot.parts.keys()) and not self.nodes.synced:
+            if not ({"dcgm", "ksm"} & snapshot.parts.keys()):
                 raise ApiError(503, "BACKEND_UNAVAILABLE", "GPU inventory sources are unavailable", {"backend": "inventory"}, {"Retry-After": "5"})
             self.cached = snapshot
             return snapshot
@@ -117,7 +130,7 @@ class GPUService:
             if gpu.startswith("GPU-"):
                 grouped[gpu].append(labels)
         rows = []
-        catalog = load_catalog()
+        catalog = nvidia_catalog()
         for gpu, labels in sorted(grouped.items()):
             def unique(*names):
                 values = {label[name] for label in labels for name in names if label.get(name)}
@@ -126,7 +139,7 @@ class GPUService:
             node = nodes.get(node_name, {})
             node_labels = node.get("metadata", {}).get("labels", {})
             instances = sorted({instance_id(label) for label in labels if instance_id(label)})
-            capability = node_labels.get(settings.KUBE_CAPABILITY_LABEL, "unmeasured" if instances else "full_gpu")
+            capability = settings.NODE_CAPABILITY_PROFILES.get(node_name, node_labels.get(settings.KUBE_CAPABILITY_LABEL, "unmeasured" if instances else "full_gpu"))
             if capability not in {"full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured"}:
                 capability = "unmeasured"
             metrics = normalize(snapshot.rows("dcgm"), snapshot.rows("timestamps"), catalog, gpu, capability)
@@ -143,6 +156,7 @@ class GPUService:
                 "identity_source": "dcgm_uuid", "identity_status": "EXACT", "source": "dcgm",
                 "as_of": iso(snapshot.observed_at), "observed_at": iso(snapshot.observed_at),
                 "metrics": metrics,
+                "field_quality": {"memory_total_bytes": {"availability": "available" if all(v is not None for v in memory_parts) else "absent", "missing_reason": None if all(v is not None for v in memory_parts) else "not_exposed"}},
             })
         # KSM repeats across replicas; do not add replica values or invent UUIDs for a resource count.
         resources = {re.sub(r"[^a-zA-Z0-9_]", "_", name): name for name in settings.PASSTHROUGH_RESOURCES}
@@ -200,7 +214,7 @@ class GPUService:
             gpu = labels.get("UUID", labels.get("gpu_uuid"))
             node = labels.get("Hostname", labels.get("node_name", labels.get("node")))
             name = labels.get("alertname", "")
-            if not gpu and not node and not any(word in name.lower() for word in ("gpu", "dcgm", "hardware", "edac", "rasdaemon", "ipmi")):
+            if not gpu and not any(word in name.lower() for word in ("gpu", "dcgm", "hardware", "edac", "rasdaemon", "ipmi")):
                 continue
             try:
                 detected = datetime.fromisoformat(alert["activeAt"].replace("Z", "+00:00"))
@@ -216,7 +230,7 @@ class GPUService:
         return sorted(rows, key=lambda r: (r["detected_at"], r["reason"], r["gpu_uuid"] or ""), reverse=True)
 
     async def metrics(self, gpu_uuid: str, window: TimeRange, names: list[str] | None, scope: str | None, include_native: bool) -> tuple[list[dict], set[str]]:
-        catalog = load_catalog()
+        catalog = nvidia_catalog()
         requested = set(names) if names else {m.standard_name for m in catalog}
         unknown = requested - {m.standard_name for m in catalog}
         if unknown:
@@ -244,7 +258,10 @@ class GPUService:
             terms = []
             for m in selected:
                 name = m.vendor_mappings[0].metric_name
-                terms.append(f'label_replace(rate({selector([name], labels)}[{max(4 * interval, window.step or interval)}s]), "metric_name", {json.dumps(name)}, "", "")')
+                raw = selector([name], labels)
+                rate_window = max(4 * interval, window.step or interval)
+                expression = f"(rate({raw}[{rate_window}s]) and (max_over_time({raw}[{rate_window}s]) < 9223372036854775792))"
+                terms.append(f'label_replace({expression}, "metric_name", {json.dumps(name)}, "", "")')
             expression = " or ".join(terms)
         results = await asyncio.gather(
             self.tsdb.query_range(expression, start, end, window.step, interval),
