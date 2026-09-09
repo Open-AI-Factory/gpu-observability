@@ -52,13 +52,13 @@ def gpu_api(monkeypatch):
         expression = request.url.params.get("query", "")
         if "kube_node_status_allocatable" in expression:
             result = [{"metric": {"node": "node-vm", "resource": "nvidia_com_gpu_pass", "replica": r}, "value": [now, "2"]} for r in ("1", "2")]
-        elif expression.startswith("timestamp("):
-            result = [{"metric": {k: v for k, v in row["metric"].items() if k != "__name__"}, "value": [now, str(now)]} for row in dcgm]
+        elif expression.startswith("label_replace(timestamp({"):
+            result = [{"metric": {k: v for k, v in row["metric"].items() if k != "__name__"}, "value": [now, str(now - control.get("sample_age", 0))]} for row in dcgm]
         else:
             result = dcgm
         if request.url.path.endswith("/query_range"):
             start = float(request.url.params["start"])
-            result = [{"metric": row["metric"], "values": [[start, str(start) if expression.startswith("timestamp(") else row["value"][1]]]} for row in result]
+            result = [{"metric": row["metric"], "values": [[start, str(start - control.get("sample_age", 0)) if expression.startswith("label_replace(timestamp({") else row["value"][1]]]} for row in result]
         kind = "matrix" if request.url.path.endswith("/query_range") else "vector"
         return httpx.Response(200, json={"status": "success", "data": {"resultType": kind, "result": result}})
 
@@ -250,3 +250,14 @@ def test_concurrent_inventory_requests_share_one_refresh(gpu_api):
     results = client.portal.call(read)
     assert all(result is results[0] for result in results)
     assert len(control["calls"]) == 4
+
+
+def test_prometheus_source_sample_age_is_not_replaced_with_evaluation_time(gpu_api):
+    client, auth, control, _ = gpu_api
+    control["sample_age"] = 90
+    r = client.get("/api/v1/gpus/GPU-a/metrics?metric=gpu_utilization_ratio", headers=auth)
+    assert r.status_code == 200
+    row = r.json()["data"][0]
+    assert row["freshness_seconds"] == 90 and row["availability"] == "degraded"
+    assert "STALE_SAMPLE" in r.json()["quality"]["reason_codes"]
+    assert all("timestamp(label_replace" not in req.url.params.get("query", "") for req in control["calls"])

@@ -14,7 +14,7 @@ from fastapi import Depends, Request
 from app import settings
 from app.adapters.catalog import load_catalog
 from app.adapters.kube import NodeCache
-from app.adapters.tsdb import QueryResult, TSDB, named, selector
+from app.adapters.tsdb import QueryResult, TSDB, named, sample_timestamps, selector
 from app.deps.auth import get_principal
 from app.deps.params import TimeRange
 from app.schemas.auth import Principal
@@ -87,10 +87,11 @@ class GPUService:
             if self.cached is not None and now - self.cached.observed_at < settings.GPU_CACHE_SECONDS:
                 return self.cached
             metrics = nvidia_catalog()
-            expression = named(selector([m.vendor_mappings[0].metric_name for m in metrics], cluster_labels()))
+            names = [m.vendor_mappings[0].metric_name for m in metrics]
+            expression = named(selector(names, cluster_labels()))
             calls = {
                 "dcgm": self.tsdb.query(expression, now),
-                "timestamps": self.tsdb.query(f"timestamp({expression})", now),
+                "timestamps": self.tsdb.query(sample_timestamps(names, cluster_labels()), now),
                 "ksm": self.tsdb.query(selector(["kube_node_status_allocatable"], cluster_labels()), now),
                 "alerts": self.tsdb.alerts(),
             }
@@ -251,8 +252,9 @@ class GPUService:
                 raise ApiError(400, "INVALID_PARAMETER", "MIG UUID selects gpu_instance scope")
             scope = "gpu_instance"
         labels = {**cluster_labels(), "UUID": gpu["gpu_uuid"]}
-        expression = named(selector([m.vendor_mappings[0].metric_name for m in selected], labels))
-        source_expression = f"timestamp({expression})"
+        metric_names = [m.vendor_mappings[0].metric_name for m in selected]
+        expression = named(selector(metric_names, labels))
+        source_expression = sample_timestamps(metric_names, labels)
         interval = max(m.source_collect_interval["M1"] for m in selected)
         if aggregation == "rate":
             terms = []

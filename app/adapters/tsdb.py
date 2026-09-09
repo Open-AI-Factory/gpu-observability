@@ -29,6 +29,11 @@ def named(expression: str) -> str:
     return f'label_replace({expression}, "metric_name", "$1", "__name__", "(.+)")'
 
 
+def sample_timestamps(names: list[str], labels: dict[str, str]) -> str:
+    # timestamp must receive a raw selector. Applying label_replace first loses sample time.
+    return " or ".join(f'label_replace(timestamp({selector([name], labels)}), "metric_name", {json.dumps(name)}, "", "")' for name in names)
+
+
 def check_query(expression: str) -> None:
     # This is a guard for our own templates, not a PromQL parser or a public query firewall.
     constants = re.findall(r"\bvector\s*\(\s*([+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?)\s*\)", expression, re.I)
