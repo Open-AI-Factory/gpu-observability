@@ -136,3 +136,17 @@ def test_duplicate_physical_conflict_and_blank_are_not_values():
     output = normalize([row("70", "1"), row("80", "2")], [], [metric], "GPU-a", "mig_dcp_off")
     assert output[0]["value"] is None and "DUPLICATE_SAMPLE_CONFLICT" in output[0]["reason_codes"]
     assert normalize([row("140737488355328", "1")], [], [metric], "GPU-a", "full_gpu")[0]["value"] is None
+
+
+def test_summary_keeps_physical_mig_and_resources_separate(gpu_api):
+    client, auth, control, _ = gpu_api
+    assert client.get("/api/v1/clusters/wrong/gpu-summary", headers=auth).status_code == 404
+    assert control["calls"] == []
+    r = client.get("/api/v1/clusters/test/gpu-summary", headers=auth)
+    assert r.status_code == 200
+    data = r.json()["data"]
+    assert data["cluster_uid"] == "cluster-test"
+    assert data["inventory_counts"] == {"physical_gpu": 2, "gpu_instance": 2, "passthrough_resource": 2}
+    assert data["total_gpus"] == 2 and data["faulted_gpus"] == 1
+    assert data["avg_utilization_ratio"] == 0 and data["utilization_sampled_gpus"] == 1
+    assert data["allocated_gpus"] is None and data["available_gpus"] is None
