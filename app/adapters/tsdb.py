@@ -90,14 +90,16 @@ class TSDB:
             params["time"] = at
         return await self._get("query", params)
 
-    async def query_range(self, expression: str, start: float, end: float, step: int | None, source_collect_interval: int) -> QueryResult:
+    async def query_range(self, expression: str, start: float, end: float, step: int | None, source_collect_interval: int, *, series_count: int = 1) -> QueryResult:
         check_query(expression)
         if not all(math.isfinite(v) for v in (start, end)) or start >= end or end - start > settings.METRICS_MAX_RANGE_SECONDS:
             raise ApiError(400, "INVALID_TIME_RANGE", "invalid range or range exceeds maximum")
         if source_collect_interval <= 0 or (step is not None and step <= 0):
             raise ApiError(400, "INVALID_PARAMETER", "step and source interval must be positive")
+        if series_count < 1:
+            raise ValueError("series_count must be positive")
         effective = max(step or source_collect_interval, source_collect_interval)
-        if int((end - start) / effective) + 1 > settings.TSDB_MAX_POINTS:
+        if series_count > settings.TSDB_MAX_SERIES or (int((end - start) / effective) + 1) * series_count > settings.TSDB_MAX_POINTS:
             raise ApiError(429, "SERIES_LIMIT_EXCEEDED", "requested range exceeds point limit", headers={"Retry-After": "30"})
         result = await self._get("query_range", {"query": expression, "start": start, "end": end, "step": effective, "timeout": settings.BACKEND_TIMEOUT_SECONDS})
         result.step = effective

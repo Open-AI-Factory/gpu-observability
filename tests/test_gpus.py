@@ -1,6 +1,6 @@
 import time
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -44,11 +44,11 @@ def gpu_api(monkeypatch):
         if control["fail"]:
             return httpx.Response(503, json={"error": "private"})
         if request.url.path.endswith("/alerts"):
-            return httpx.Response(200, json={"status": "success", "data": {"alerts": [
+            return httpx.Response(200, json={"status": "success", "data": {"alerts": control.get("alerts", [
                 {"labels": {"alertname": "GPUHot", "UUID": "GPU-a", "Hostname": "node-a", "severity": "critical"}, "activeAt": "2026-09-09T00:30:00Z", "state": "firing"},
                 {"labels": {"alertname": "HardwareJournalCollectorUnavailable", "severity": "warning"}, "activeAt": "2026-09-09T00:40:00Z", "state": "firing"},
                 {"labels": {"alertname": "UnrelatedAppFailure"}, "activeAt": "2026-09-09T00:40:00Z", "state": "firing"},
-            ]}})
+            ])}})
         expression = request.url.params.get("query", "")
         if control.get("fail_dcgm") and "DCGM_FI_" in expression:
             return httpx.Response(503, json={"error": "unavailable"})
@@ -215,7 +215,65 @@ def test_anomalies_literal_route_filters_time_and_keeps_unattributed_alert(gpu_a
     assert "HISTORY_NOT_AVAILABLE" in body["quality"]["reason_codes"]
     r = client.get("/api/v1/gpus/anomalies", params={**params, "node_name": "node-a", "severity": "critical"}, headers=auth)
     assert [row["gpu_uuid"] for row in r.json()["data"]] == ["GPU-a"]
-    assert client.get("/api/v1/gpus/anomalies", params={**params, "start": "2026-09-09T00:50:00Z"}, headers=auth).json()["data"] == []
+    assert len(client.get("/api/v1/gpus/anomalies", params={**params, "start": "2026-09-09T00:50:00Z"}, headers=auth).json()["data"]) == 2
+    assert client.get("/api/v1/gpus/anomalies", params={**params, "end": "2026-09-09T00:20:00Z"}, headers=auth).json()["data"] == []
+
+
+@pytest.mark.parametrize("state", ["firing", "pending"])
+def test_long_running_alert_overlaps_default_window_without_extending_stale_source(gpu_api, state):
+    client, auth, control, service = gpu_api
+    now = datetime.now(timezone.utc)
+    control["alerts"] = [{"labels": {"alertname": "GPUHot", "UUID": "GPU-a", "severity": "critical"},
+                          "activeAt": (now - timedelta(hours=2)).isoformat(), "state": state}]
+    data = client.get("/api/v1/gpus/anomalies", headers=auth).json()["data"]
+    assert len(data) == 1 and data[0]["gpu_uuid"] == "GPU-a"
+    summary = client.get("/api/v1/clusters/test/gpu-summary", headers=auth).json()["data"]
+    assert summary["faulted_gpus"] == (1 if state == "firing" else 0)
+    future = {"start": (now + timedelta(seconds=60)).isoformat(), "end": (now + timedelta(seconds=120)).isoformat()}
+    assert client.get("/api/v1/gpus/anomalies", params=future, headers=auth).json()["data"] == []
+    service.saved["alerts"] = (now.timestamp() - 90, service.saved["alerts"][1])
+    service.cached = None
+    control["fail"] = True
+    params = {"start": (now - timedelta(seconds=60)).isoformat(), "end": now.isoformat()}
+    response = client.get("/api/v1/gpus/anomalies", params=params, headers=auth)
+    assert response.json()["data"] == [] and response.json()["quality"]["status"] == "stale"
+
+
+def test_inventory_computed_once_and_detail_does_not_mutate_cache(gpu_api, monkeypatch):
+    client, auth, control, service = gpu_api
+    calls = []
+    original = normalize
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr("app.services.gpus.normalize", counted)
+    control["ksm_rows"] = [{"metric": {"__name__": "kube_node_status_allocatable", "node": "node-vm",
+                                      "resource": "nvidia_com_gpu_pass", "replica": str(count)},
+                            "value": [control["now"], str(count)]} for count in (1, 2)]
+    snapshot = client.portal.call(service.snapshot)
+    before = set(snapshot.reasons)
+    assert "DUPLICATE_SAMPLE_CONFLICT" in before
+    child = client.get("/api/v1/gpus/MIG-one", headers=auth).json()["data"]
+    assert child["entity_scope"] == "gpu_instance"
+    parent = client.get("/api/v1/gpus/GPU-b", headers=auth).json()["data"]
+    assert parent["entity_scope"] == "physical_gpu" and "gpu_instance_id" not in parent
+    client.get("/api/v1/clusters/test", headers=auth)
+    assert len(calls) == 2 and snapshot.reasons == before
+    assert all("events" not in gpu and "anomalies" not in gpu for gpu in service.inventory(snapshot))
+
+
+@pytest.mark.parametrize("gpu,params", [
+    ("GPU-a", {"start": "2026-09-01T00:00:00Z", "end": "2026-09-08T00:00:00Z"}),
+    ("MIG-one", {"metric": "gpu_framebuffer_used_bytes", "start": "2026-09-01T00:00:00Z", "end": "2026-09-01T01:00:00Z"}),
+])
+def test_metrics_known_series_limit_precedes_range_download(gpu_api, monkeypatch, gpu, params):
+    client, auth, control, _ = gpu_api
+    if gpu == "MIG-one":
+        monkeypatch.setattr(settings, "TSDB_MAX_POINTS", 200)  # 121 points × 2 MIG series, before child filtering.
+    response = client.get(f"/api/v1/gpus/{gpu}/metrics", params=params, headers=auth)
+    assert response.status_code == 429
+    assert response.json()["code"] == "SERIES_LIMIT_EXCEEDED"
+    assert not any(req.url.path.endswith("query_range") for req in control["calls"])
 
 
 def test_summary_does_not_turn_empty_dcgm_into_zero_devices(gpu_api):

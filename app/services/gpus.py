@@ -1,11 +1,12 @@
 """BFF GPU reads from a bounded snapshot. PG allocation fields remain explicitly absent."""
 
 import asyncio
+import copy
 import json
 import math
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -63,6 +64,8 @@ def iso(stamp: float | None) -> str | None:
 @dataclass
 class Snapshot:
     parts: dict[str, QueryResult] = field(default_factory=dict)
+    source_observed_at: dict[str, float] = field(default_factory=dict)
+    inventory_rows: list[dict] = field(default_factory=list)
     nodes: list[dict] = field(default_factory=list)
     reasons: set[str] = field(default_factory=set)
     observed_at: float = 0
@@ -109,9 +112,11 @@ class GPUService:
                     saved = self.saved.get(name)
                     if saved and now - saved[0] <= settings.GPU_CACHE_STALE_SECONDS:
                         snapshot.parts[name] = saved[1]
+                        snapshot.source_observed_at[name] = saved[0]
                         snapshot.stale = True
                 else:
                     snapshot.parts[name] = result
+                    snapshot.source_observed_at[name] = now
                     self.saved[name] = (now, result)
                     snapshot.reasons.update(result.reason_codes)
             snapshot.nodes, available, node_observed = self.nodes.snapshot()
@@ -122,10 +127,16 @@ class GPUService:
                 snapshot.stale |= bool(snapshot.nodes)
             if not ({"dcgm", "ksm"} & snapshot.parts.keys()) and not (available and self.nodes.synced):
                 raise ApiError(503, "BACKEND_UNAVAILABLE", "GPU inventory sources are unavailable", {"backend": "inventory"}, {"Retry-After": "5"})
+            snapshot.inventory_rows, snapshot.reasons = self._build_inventory(snapshot)
             self.cached = snapshot
             return snapshot
 
     def inventory(self, snapshot: Snapshot) -> list[dict]:
+        # Shared read-only rows; resolve copies records that detail routes customize.
+        return snapshot.inventory_rows
+
+    def _build_inventory(self, snapshot: Snapshot) -> tuple[list[dict], set[str]]:
+        reasons = set(snapshot.reasons)
         uid = cluster_uid()
         nodes = {n["metadata"]["name"]: n for n in snapshot.nodes}
         grouped = defaultdict(list)
@@ -183,7 +194,7 @@ class GPUService:
             if count == 0:
                 continue
             if count is None:
-                snapshot.reasons.add("DUPLICATE_SAMPLE_CONFLICT")
+                reasons.add("DUPLICATE_SAMPLE_CONFLICT")
             rows.append({
                 "cluster_uid": uid, "gpu_uuid": None, "gpu_index": None, "gpu_vendor": "nvidia",
                 "node_name": node, "gpu_model": None, "driver_version": None, "pci_bus_id": None,
@@ -195,7 +206,7 @@ class GPUService:
                 "source": "kube-state-metrics", "as_of": iso(snapshot.observed_at), "observed_at": iso(snapshot.observed_at),
                 "metrics": [],
             })
-        return rows
+        return rows, reasons
 
     def resolve(self, snapshot: Snapshot, gpu_uuid: str) -> tuple[dict, str | None]:
         parent, child = gpu_uuid, None
@@ -205,7 +216,7 @@ class GPUService:
                 parent, child = next(iter(matches))
         for gpu in self.inventory(snapshot):
             if gpu["gpu_uuid"] == parent:
-                return gpu, child
+                return copy.deepcopy(gpu), child
         if "dcgm" not in snapshot.parts:
             raise ApiError(503, "BACKEND_UNAVAILABLE", "GPU source unavailable", {"backend": "tsdb"})
         raise ApiError(404, "GPU_NOT_FOUND", "GPU not found")
@@ -259,6 +270,12 @@ class GPUService:
             scope = "gpu_instance"
         labels = {**cluster_labels(), "UUID": gpu["gpu_uuid"]}
         metric_names = [m.vendor_mappings[0].metric_name for m in selected]
+        # Count raw series, including replicas and other MIG instances fetched before scope filtering.
+        counts = Counter(
+            row["metric"].get("metric_name", row["metric"].get("__name__"))
+            for row in snapshot.rows("dcgm") if row["metric"].get("UUID") == gpu["gpu_uuid"]
+        )
+        series_count = sum(max(1, counts[name]) for name in metric_names)
         expression = named(selector(metric_names, labels))
         source_expression = sample_timestamps(metric_names, labels)
         interval = max(m.source_collect_interval["M1"] for m in selected)
@@ -272,8 +289,8 @@ class GPUService:
                 terms.append(f'label_replace({expression}, "metric_name", {json.dumps(name)}, "", "")')
             expression = " or ".join(terms)
         results = await asyncio.gather(
-            self.tsdb.query_range(expression, start, end, window.step, interval),
-            self.tsdb.query_range(source_expression, start, end, window.step, interval),
+            self.tsdb.query_range(expression, start, end, window.step, interval, series_count=series_count),
+            self.tsdb.query_range(source_expression, start, end, window.step, interval, series_count=series_count),
             return_exceptions=True,
         )
         reasons = set()

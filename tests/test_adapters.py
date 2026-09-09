@@ -64,6 +64,19 @@ def test_tsdb_point_limit(monkeypatch):
     asyncio.run(run())
 
 
+def test_tsdb_response_limit_still_checks_historical_series(monkeypatch):
+    monkeypatch.setattr(settings, "TSDB_MAX_POINTS", 2)
+    async def run():
+        payload = {"status": "success", "data": {"resultType": "matrix", "result": [
+            {"metric": {"instance": str(i)}, "values": [[0, "1"], [30, "1"]]} for i in range(2)
+        ]}}
+        async with httpx.AsyncClient(base_url="https://tsdb.example/", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=payload))) as client:
+            with pytest.raises(ApiError) as exc:
+                await TSDB(client).query_range("test", 0, 30, 30, 30, series_count=1)
+            assert exc.value.code == "SERIES_LIMIT_EXCEEDED"
+    asyncio.run(run())
+
+
 def test_loki_preserves_structured_metadata_and_nanoseconds():
     async def run():
         def respond(request):

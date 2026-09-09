@@ -52,7 +52,17 @@ async def anomalies(
     cluster_uid(cluster_id)
     snapshot = await service.snapshot()
     filters = {"node_name": node_name, "severity": severity, "reason": reason, "source": source}
-    rows = [row for row in service.anomalies(snapshot) if all(value is None or row.get(key) == value for key, value in filters.items()) and window.start <= datetime.fromisoformat(row["detected_at"]) <= window.end]
+    rows = []
+    observed = snapshot.source_observed_at.get("alerts", snapshot.observed_at)
+    for row in service.anomalies(snapshot):
+        detected = datetime.fromisoformat(row["detected_at"]).timestamp()
+        active_until = observed if row["state"] in ("pending", "firing") else detected
+        if (
+            detected <= min(active_until, window.end.timestamp())
+            and window.start.timestamp() <= active_until
+            and all(value is None or row.get(key) == value for key, value in filters.items())
+        ):
+            rows.append(row)
     offset = (paging.page - 1) * paging.limit
     return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"HISTORY_NOT_AVAILABLE"}), sources=["prometheus_rule"])
 
