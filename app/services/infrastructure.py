@@ -1,13 +1,31 @@
 """Cluster and Node BFF views over the shared, bounded source snapshot."""
 
 import math
+import re
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 
 from app import settings
 from app.schemas.errors import ApiError
 from app.services.gpus import GPUService, Snapshot, cluster_uid, iso
 
 NODE_NAME_PATTERN = r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+
+
+def quantity(raw) -> int | float | None:
+    match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([numkKMGTPE]|[KMGTPE]i)?", str(raw))
+    if not match:
+        return None
+    suffix = match[2] or ""
+    powers = {"n": -9, "u": -6, "m": -3, "": 0, "k": 3, "K": 3, "M": 6, "G": 9, "T": 12, "P": 15, "E": 18}
+    factor = Decimal(1024) ** ("KMGTPE".index(suffix[0]) + 1) if suffix.endswith("i") else Decimal(10) ** powers[suffix]
+    try:
+        value = Decimal(match[1]) * factor
+        if not value.is_finite() or value < 0 or value > 2**63 - 1:
+            return None
+        return int(value) if value == value.to_integral_value() else float(value)
+    except InvalidOperation:
+        return None
 
 
 def field_quality(value, reason="not_exposed") -> dict:
@@ -75,6 +93,10 @@ def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
             resources[field] = {resource: unique(values) for resource, values in sorted(candidates.items())}
             if any(len(values) > 1 for values in candidates.values()):
                 reasons.add("DUPLICATE_SAMPLE_CONFLICT")
+            if watch and field in status:
+                resources[field] = {resource: quantity(value) for resource, value in status[field].items()}
+                if any(value is None for value in resources[field].values()):
+                    reasons.add("INVALID_SAMPLE")
         conditions = []
         if watch:
             conditions = [{"type": c["type"], "status": c["status"], "reason": c.get("reason"), "last_transition_time": c.get("lastTransitionTime")} for c in status.get("conditions", [])]
@@ -91,12 +113,14 @@ def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
                 conditions.append({"type": condition, "status": value, "reason": None, "last_transition_time": None})
         physical = [gpu for gpu in devices[name] if gpu["gpu_uuid"]]
         gpu_resources = {key: value for key, value in resources["allocatable"].items() if is_gpu_resource(key)}
-        watched_gpu = {key: value for key, value in status.get("allocatable", {}).items() if is_gpu_resource(key)}
-        has_gpu = bool(physical) or any(value is not None and value > 0 for value in gpu_resources.values()) or any(float(value) > 0 for value in watched_gpu.values())
+        watched_gpu = {key: quantity(value) for key, value in status.get("allocatable", {}).items() if is_gpu_resource(key)}
+        has_gpu = bool(physical) or any(value is not None and value > 0 for value in gpu_resources.values()) or any(value is not None and value > 0 for value in watched_gpu.values())
         gpu_count = len(physical) if physical else (0 if not has_gpu and (infos or watch) else None)
         profiles = sorted({gpu["capability_profile"] for gpu in devices[name]})
         override = settings.NODE_CAPABILITY_PROFILES.get(name) or (watch or {}).get("metadata", {}).get("labels", {}).get(settings.KUBE_CAPABILITY_LABEL)
         profile = override or (profiles[0] if len(profiles) == 1 else "unmeasured")
+        if profile not in {"full_gpu", "mig_dcp_off", "vm_passthrough", "amd_mi3xx", "amd_virtualized", "unmeasured"}:
+            profile = "unmeasured"
         vendors = {gpu["gpu_vendor"] for gpu in devices[name]}
         for resource in {*gpu_resources, *watched_gpu}:
             if resource.startswith(("nvidia", "amd")):

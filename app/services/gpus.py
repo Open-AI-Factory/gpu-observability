@@ -120,7 +120,7 @@ class GPUService:
                 if node_observed is None or now - node_observed > settings.GPU_CACHE_STALE_SECONDS:
                     snapshot.nodes = []
                 snapshot.stale |= bool(snapshot.nodes)
-            if not ({"dcgm", "ksm"} & snapshot.parts.keys()):
+            if not ({"dcgm", "ksm"} & snapshot.parts.keys()) and not (available and self.nodes.synced):
                 raise ApiError(503, "BACKEND_UNAVAILABLE", "GPU inventory sources are unavailable", {"backend": "inventory"}, {"Retry-After": "5"})
             self.cached = snapshot
             return snapshot

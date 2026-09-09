@@ -1,30 +1,37 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Path, Request
 
 from app.schemas.envelope import Envelope, envelope
-from app.schemas.errors import ApiError, not_implemented
-from app.services.gpus import GPUService, get_gpu_service
+from app.deps.params import Page, page
+from app.services.gpus import GPUService, cluster_uid, get_gpu_service
+from app.services.infrastructure import NODE_NAME_PATTERN, find_node, node_records, quality
 
 router = APIRouter(prefix="/nodes", tags=["nodes"])
 
 
 @router.get("", response_model=Envelope)
-def list_nodes(cluster_id: str | None = None, capability_profile: str | None = None, gpu_vendor: str | None = None) -> Envelope:
-    not_implemented("nodes.list")
+async def list_nodes(request: Request, cluster_id: str | None = None, capability_profile: str | None = None, gpu_vendor: str | None = None, paging: Page = Depends(page), service: GPUService = Depends(get_gpu_service)) -> Envelope:
+    cluster_uid(cluster_id)
+    snapshot = await service.snapshot()
+    rows = [row for row in node_records(service, snapshot) if (not capability_profile or capability_profile in {row["capability_profile"], *row["capability_profiles"]}) and (not gpu_vendor or gpu_vendor in row["gpu_vendors"])]
+    status, reasons = quality(snapshot, rows)
+    offset = (paging.page - 1) * paging.limit
+    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), status=status, reason_codes=reasons, sources=["kube-state-metrics", "dcgm"])
 
 
 @router.get("/{node_name}", response_model=Envelope)
-def get_node(node_name: str, cluster_id: str | None = None) -> Envelope:
-    not_implemented("nodes.get")
+async def get_node(request: Request, node_name: str = Path(..., max_length=253, pattern=NODE_NAME_PATTERN), cluster_id: str | None = None, service: GPUService = Depends(get_gpu_service)) -> Envelope:
+    cluster_uid(cluster_id)
+    snapshot = await service.snapshot()
+    data = find_node(node_records(service, snapshot), node_name, snapshot)
+    status, reasons = quality(snapshot, [data])
+    return envelope(data, request=request, status=status, reason_codes=reasons, sources=[data["source"], "dcgm"])
 
 
 @router.get("/{node_name}/gpus", response_model=Envelope)
-async def node_gpus(node_name: str, request: Request, service: GPUService = Depends(get_gpu_service)) -> Envelope:
+async def node_gpus(request: Request, node_name: str = Path(..., max_length=253, pattern=NODE_NAME_PATTERN), cluster_id: str | None = None, service: GPUService = Depends(get_gpu_service)) -> Envelope:
+    cluster_uid(cluster_id)
     snapshot = await service.snapshot()
     inventory = service.inventory(snapshot)
-    known = {r["node_name"] for r in inventory} | {r["metadata"]["name"] for r in snapshot.nodes} | {r["metric"].get("node") for r in snapshot.rows("ksm")}
-    if node_name not in known:
-        if "SOURCE_UNAVAILABLE" in snapshot.reasons:
-            raise ApiError(503, "BACKEND_UNAVAILABLE", "node inventory is incomplete", {"backend": "inventory"})
-        raise ApiError(404, "NODE_NOT_FOUND", "node not found")
+    find_node(node_records(service, snapshot), node_name, snapshot)
     rows = [{k: v for k, v in row.items() if k != "metrics"} for row in inventory if row["node_name"] == node_name]
     return envelope(rows, request=request, status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"NOT_INSTRUMENTED"}), sources=["dcgm", "kube-state-metrics"])
