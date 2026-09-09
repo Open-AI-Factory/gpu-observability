@@ -11,14 +11,16 @@ GPU 클러스터 관측·프로파일링 데이터를 수집·정규화·제공�
 ```bash
 python -m venv .venv && . .venv/Scripts/activate   # Windows. Linux/macOS: . .venv/bin/activate
 pip install -e ".[dev]"
-uvicorn app.main:app --reload --env-file .env
+python -m app --reload --env-file .env
 ```
 
-- Swagger: `http://localhost:8000/docs` — 우측 상단 **Authorize**에서 username/password 입력 → `/api/v1/auth/token`으로 토큰을 받아 이후 요청에 자동 첨부
+- Swagger: `http://localhost:9001/docs` — 우측 상단 **Authorize**에서 username/password 입력 → `/api/v1/auth/token`으로 토큰을 받아 이후 요청에 자동 첨부
 - liveness/readiness: `GET /healthz`, `GET /readyz` (인증 없음)
 - 계약 enum: `GET /api/v1/catalog/reason-codes`, `GET /api/v1/auth/scopes`
 
 설정은 환경변수로만 주입합니다([.env.example](./.env.example)). 예제 파일을 `.env`로 복사하고 값을 채웁니다. 셸에서 환경변수를 직접 주입할 때는 `--env-file .env`를 생략합니다. 클러스터 주소·계정은 코드에 두지 않습니다.
+
+기본 포트는 `9001`입니다. `python -m app --port 9002` 또는 셸의 `UVICORN_PORT`로 변경할 수 있습니다. Uvicorn을 직접 실행할 때는 `uvicorn app.main:app --port 9001 --reload --env-file .env`를 사용합니다. `UVICORN_PORT`는 `.env`의 앱 설정이 아닌 셸 환경변수입니다.
 
 ## 인증
 
