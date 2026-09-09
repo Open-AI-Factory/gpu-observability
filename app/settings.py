@@ -4,11 +4,39 @@ import os
 
 API_PREFIX = "/api/v1"
 SCHEMA_VERSION = "gpuorc.api.v1"  # envelope contract version (record schemas carry their own)
+CORRELATION_HEADER = "X-GPUORC-Correlation-Id"
 
+# --- backends -----------------------------------------------------------------
 PROMETHEUS_URL = os.getenv("OBS_PROMETHEUS_URL", "http://localhost:9090")
 LOKI_URL = os.getenv("OBS_LOKI_URL", "http://localhost:3100")
 PYROSCOPE_URL = os.getenv("OBS_PYROSCOPE_URL", "http://localhost:4040")
 DATABASE_URL = os.getenv("OBS_DATABASE_URL", "")  # empty = metadata DB not connected (BFF v0)
 
+# --- paging --------------------------------------------------------------------
 PAGE_LIMIT_DEFAULT = int(os.getenv("OBS_PAGE_LIMIT_DEFAULT", "50"))
 PAGE_LIMIT_MAX = int(os.getenv("OBS_PAGE_LIMIT_MAX", "500"))
+CURSOR_LIMIT_DEFAULT = int(os.getenv("OBS_CURSOR_LIMIT_DEFAULT", "100"))
+
+# --- auth ----------------------------------------------------------------------
+# dev  : this service issues HS256 tokens for OBS_DEV_USERS (prototype only).
+# oidc : tokens come from an external Keycloak; verified with its JWKS (RS256);
+#        POST /auth/token proxies the password grant so Swagger login keeps working.
+AUTH_MODE = os.getenv("OBS_AUTH_MODE", "dev").lower()
+TOKEN_TTL_SECONDS = int(os.getenv("OBS_TOKEN_TTL_SECONDS", "3600"))
+
+DEV_JWT_SECRET = os.getenv("OBS_JWT_SECRET", "dev-secret-change-me")
+DEV_ISSUER = os.getenv("OBS_DEV_ISSUER", "gpuorc-dev")
+DEV_AUDIENCE = os.getenv("OBS_DEV_AUDIENCE", "obs-api")
+# "user:password:scope scope;user2:password2:scope" — prototype accounts, dev mode only
+DEV_USERS = os.getenv(
+    "OBS_DEV_USERS",
+    "admin:admin:obs.admin;viewer:viewer:obs.read;scheduler:scheduler:obs.read obs.scheduler.resolve",
+)
+
+OIDC_ISSUER = os.getenv("OBS_OIDC_ISSUER", "")  # e.g. https://keycloak.example/realms/gpuorc
+OIDC_AUDIENCE = os.getenv("OBS_OIDC_AUDIENCE", "obs-api")
+OIDC_JWKS_URL = os.getenv("OBS_OIDC_JWKS_URL", f"{OIDC_ISSUER}/protocol/openid-connect/certs" if OIDC_ISSUER else "")
+OIDC_TOKEN_URL = os.getenv("OBS_OIDC_TOKEN_URL", f"{OIDC_ISSUER}/protocol/openid-connect/token" if OIDC_ISSUER else "")
+OIDC_CLIENT_ID = os.getenv("OBS_OIDC_CLIENT_ID", "obs-api")
+OIDC_CLIENT_SECRET = os.getenv("OBS_OIDC_CLIENT_SECRET", "")
+OIDC_JWKS_CACHE_SECONDS = int(os.getenv("OBS_OIDC_JWKS_CACHE_SECONDS", "600"))

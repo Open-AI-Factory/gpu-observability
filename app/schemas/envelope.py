@@ -1,9 +1,10 @@
-"""Common response envelope: {schema_version, data, quality, meta, links}."""
+"""Common response envelope: {schema_version, data, quality, meta, links} and error body."""
 
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from fastapi import Request
 from pydantic import BaseModel, Field
 
 from app.settings import SCHEMA_VERSION
@@ -51,9 +52,18 @@ class ErrorBody(BaseModel):
     correlation_id: str
 
 
+def correlation_id_of(request: Request | None) -> str:
+    if request is not None:
+        cid = getattr(request.state, "correlation_id", None)
+        if cid:
+            return cid
+    return str(uuid4())
+
+
 def envelope(
     data: Any,
     *,
+    request: Request | None = None,
     correlation_id: str | None = None,
     status: str = "available",
     reason_codes: list[str] | None = None,
@@ -65,7 +75,7 @@ def envelope(
         data=data,
         quality=Quality(status=status, reason_codes=reason_codes or [], sources=sources or []),
         meta=Meta(
-            correlation_id=correlation_id or str(uuid4()),
+            correlation_id=correlation_id or correlation_id_of(request),
             generated_at=datetime.now(timezone.utc),
             next_cursor=next_cursor,
         ),
