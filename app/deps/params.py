@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 
-from fastapi import Query
+from fastapi import Depends, Query, Request
 
 from app import settings
 from app.schemas.errors import ApiError
@@ -24,27 +24,56 @@ class Aggregation(str, Enum):
 
 
 @dataclass
-class TimeRange:
-    start: datetime | None
-    end: datetime | None
+class TimeWindow:
+    start: datetime
+    end: datetime
+
+
+@dataclass
+class TimeRange(TimeWindow):
     step: int | None
     aggregation: Aggregation | None
 
 
+def time_window(
+    start: datetime | None = Query(None, description="RFC 3339 with timezone, normalized to UTC. default end-1h"),
+    end: datetime | None = Query(None, description="RFC 3339 with timezone, normalized to UTC. default now"),
+) -> TimeWindow:
+    for value in (start, end):
+        if value is not None and value.utcoffset() is None:
+            raise ApiError(400, "INVALID_TIME_RANGE", "timestamps must include a timezone")
+    end = end.astimezone(timezone.utc) if end is not None else datetime.now(timezone.utc)
+    start = start.astimezone(timezone.utc) if start is not None else end - timedelta(hours=1)
+    if start >= end:
+        raise ApiError(400, "INVALID_TIME_RANGE", "start must be earlier than end", {"start": str(start), "end": str(end)})
+    return TimeWindow(start, end)
+
+
 def time_range(
-    start: datetime | None = Query(None, description="ISO 8601 UTC. default end-1h"),
-    end: datetime | None = Query(None, description="ISO 8601 UTC. default now"),
+    window: TimeWindow = Depends(time_window),
     step: int | None = Query(None, ge=1, description="seconds; clamped to the source collect interval"),
     aggregation: Aggregation | None = Query(None),
 ) -> TimeRange:
-    for value in (start, end):
-        if value is not None and (value.tzinfo is None or value.utcoffset() != timedelta(0)):
-            raise ApiError(400, "INVALID_TIME_RANGE", "timestamps must include UTC timezone")
-    end = end or datetime.now(timezone.utc)
-    start = start or end - timedelta(hours=1)
-    if start and end and start >= end:
-        raise ApiError(400, "INVALID_TIME_RANGE", "start must be earlier than end", {"start": str(start), "end": str(end)})
-    return TimeRange(start, end, step, aggregation)
+    return TimeRange(window.start, window.end, step, aggregation)
+
+
+def validate_query(request: Request) -> None:
+    """Use the published parameter contract; never silently discard a filter or duplicate scalar."""
+    paths = request.app.openapi()["paths"]
+    path = request.scope["route"].path_format
+    # Included routers can retain their local path in the request scope.
+    operation = (paths.get(path) or paths[settings.API_PREFIX + path])[request.method.lower()]
+    parameters = {p["name"]: p["schema"] for p in operation.get("parameters", []) if p["in"] == "query"}
+    unknown = request.query_params.keys() - parameters.keys()
+    repeated = []
+    for name in request.query_params.keys() & parameters.keys():
+        schema = parameters[name]
+        is_array = any(part.get("type") == "array" for part in [schema, *schema.get("anyOf", [])])
+        if len(request.query_params.getlist(name)) > 1 and not is_array:
+            repeated.append(name)
+    if unknown or repeated:
+        raise ApiError(400, "INVALID_PARAMETER", "unknown query parameter or repeated scalar",
+                       {"unknown": sorted(unknown), "repeated": sorted(repeated)})
 
 
 @dataclass

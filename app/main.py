@@ -11,6 +11,7 @@ import ssl
 
 import httpx
 from fastapi import Depends, FastAPI
+from fastapi.openapi.utils import get_openapi
 
 from app import settings
 from app.adapters.kube import NodeCache
@@ -19,6 +20,7 @@ from app.adapters.tsdb import TSDB
 from app.services.gpus import GPUService
 
 from app.deps.auth import require
+from app.deps.params import validate_query
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.routers import (
     ai_platforms,
@@ -38,7 +40,8 @@ from app.routers import (
     topologies,
     workloads,
 )
-from app.schemas.errors import install_exception_handlers
+from app.schemas.errors import HTTP_CODES, install_exception_handlers
+from app.schemas.envelope import ErrorBody
 from app.settings import API_PREFIX
 
 @asynccontextmanager
@@ -66,15 +69,21 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="gpu-orchestration-backend",
     version="0.1.0",
-    description="GPU 클러스터 관측·프로파일링 Provider API (obs-api). Authorize 버튼에서 username/password로 로그인하면 /api/v1/auth/token으로 토큰을 받아 자동 첨부한다.",
+    description="GPU 클러스터 관측·프로파일링 Provider API. dev는 로컬 로그인, OIDC는 Keycloak Authorization Code + PKCE를 사용한다. 기관 서비스는 Keycloak에서 토큰을 직접 발급받는다.",
     swagger_ui_parameters={"persistAuthorization": True},
+    swagger_ui_init_oauth={"clientId": settings.OIDC_SWAGGER_CLIENT_ID, "usePkceWithAuthorizationCodeGrant": True} if settings.AUTH_MODE == "oidc" else None,
+    responses={status: {"model": ErrorBody} for status in HTTP_CODES},
+    generate_unique_id_function=lambda route: f"{route.tags[0].replace('-', '_')}_{route.name}",
     lifespan=lifespan,
 )
 app.add_middleware(CorrelationIdMiddleware)
 install_exception_handlers(app)
 
 app.include_router(ops.router)
-app.include_router(auth.router, prefix=API_PREFIX)
+QUERY = [Depends(validate_query)]
+app.include_router(auth.router, prefix=API_PREFIX, dependencies=QUERY)
+if settings.AUTH_MODE == "dev":
+    app.include_router(auth.dev_router, prefix=API_PREFIX, dependencies=QUERY)
 
 READ = [Depends(require("obs.read"))]
 # declaration order matters where literal segments share a prefix with path params (see gpus.py)
@@ -91,7 +100,28 @@ for r in (
     platform_products.router,
     catalog.router,
 ):
-    app.include_router(r, prefix=API_PREFIX, dependencies=READ)
+    app.include_router(r, prefix=API_PREFIX, dependencies=READ + QUERY)
 
 for r in (profile_sessions.router, scheduler.router, events.router):
-    app.include_router(r, prefix=API_PREFIX)
+    app.include_router(r, prefix=API_PREFIX, dependencies=QUERY)
+
+
+def contract_openapi():
+    if app.openapi_schema is None:
+        schema = get_openapi(title=app.title, version=app.version, openapi_version=app.openapi_version,
+                             description=app.description, routes=app.routes, servers=app.servers)
+        schema["info"]["x-contract-stage"] = "pre-integration"
+        for path, operations in schema["paths"].items():
+            if not path.startswith(API_PREFIX + "/"):
+                continue
+            for operation in operations.values():
+                planned = operation.get("x-implementation-status") == "planned"
+                operation.setdefault("x-implementation-status", "implemented")
+                if planned:
+                    operation["summary"] = "[planned] " + operation.get("summary", "")
+                    operation["description"] = (operation.get("description", "") + "\n\n계약 골격입니다. 유효 요청도 501 NOT_IMPLEMENTED를 반환합니다.").strip()
+        app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = contract_openapi

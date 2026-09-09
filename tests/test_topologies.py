@@ -27,7 +27,7 @@ def topology_api(infrastructure_api, monkeypatch, tmp_path):
 
 def test_topology_measured_edges_numa_and_parent_integrity(topology_api):
     client, headers, _, _, _, _ = topology_api
-    r = client.get("/api/v1/topologies/test?version=snapshot-v1", headers=headers)
+    r = client.get("/api/v1/clusters/test/topology?version=snapshot-v1", headers=headers)
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert len(data["edges"]) == 1 and data["edges"][0]["link_type"] == "SYS"
@@ -42,14 +42,15 @@ def test_topology_measured_edges_numa_and_parent_integrity(topology_api):
 
 def test_topology_etag_version_and_authorization(topology_api):
     client, headers, control, _, _, _ = topology_api
-    assert client.get("/api/v1/topologies/wrong", headers=headers).status_code == 404
-    assert client.get("/api/v1/topologies/test?version=../../secret", headers=headers).status_code == 404
+    assert client.get("/api/v1/clusters/wrong/topology", headers=headers).status_code == 404
+    assert client.get("/api/v1/clusters/test/topology?version=../../secret", headers=headers).status_code == 404
     assert control["calls"] == []
-    r = client.get("/api/v1/topologies/test", headers=headers)
+    r = client.get("/api/v1/clusters/test/topology", headers=headers)
     etag = r.headers["ETag"]
-    assert client.get("/api/v1/topologies/test", headers={**headers, "If-None-Match": etag}).status_code == 304
-    assert client.get("/api/v1/topologies/test", headers={"If-None-Match": etag}).status_code == 401
-    assert client.get("/api/v1/topologies/test", headers={**bearer(login("viewer", "viewer")), "If-None-Match": etag}).status_code == 403
+    assert 0 <= int(r.headers["Cache-Control"].split("max-age=")[1]) <= settings.GPU_CACHE_SECONDS
+    assert client.get("/api/v1/clusters/test/topology", headers={**headers, "If-None-Match": etag}).status_code == 304
+    assert client.get("/api/v1/clusters/test/topology", headers={"If-None-Match": etag}).status_code == 401
+    assert client.get("/api/v1/clusters/test/topology", headers={**bearer(login("viewer", "viewer")), "If-None-Match": etag}).status_code == 403
 
 
 @pytest.mark.parametrize("change", ["cluster", "duplicate", "dangling", "reverse_duplicate", "future", "malformed"])
@@ -61,7 +62,7 @@ def test_invalid_snapshot_is_rejected_without_exposing_path(topology_api, change
     if change == "reverse_duplicate": data["edges"].append({"source": "GPU-b", "target": "GPU-a", "link_type": "SYS"})
     if change == "future": data["captured_at"] = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     path.write_text("{" if change == "malformed" else json.dumps(data), encoding="utf-8")
-    r = client.get("/api/v1/topologies/test", headers=headers)
+    r = client.get("/api/v1/clusters/test/topology", headers=headers)
     assert r.status_code == 503 and str(path) not in r.text
     assert control["calls"] == []
 
@@ -69,16 +70,25 @@ def test_invalid_snapshot_is_rejected_without_exposing_path(topology_api, change
 def test_snapshot_missing_stale_and_live_mismatch(topology_api, monkeypatch):
     client, headers, control, service, path, data = topology_api
     monkeypatch.setattr(settings, "TOPOLOGY_SNAPSHOT_PATH", "")
-    r = client.get("/api/v1/topologies/test", headers=headers)
+    r = client.get("/api/v1/clusters/test/topology", headers=headers)
     assert r.status_code == 200 and r.json()["data"]["edges"] == []
     assert "TOPOLOGY_NOT_INSTRUMENTED" in r.json()["quality"]["reason_codes"]
     monkeypatch.setattr(settings, "TOPOLOGY_SNAPSHOT_PATH", str(path))
     data["captured_at"] = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
     path.write_text(json.dumps(data), encoding="utf-8")
-    r = client.get("/api/v1/topologies/test", headers=headers)
+    r = client.get("/api/v1/clusters/test/topology", headers=headers)
     assert r.json()["quality"]["status"] == "stale"
+    assert r.headers["Cache-Control"] == "private, max-age=0"
     control["dcgm"][:] = [sample for sample in control["dcgm"] if sample["metric"]["UUID"] != "GPU-b"]
     service.cached = None
-    r = client.get("/api/v1/topologies/test", headers=headers)
+    r = client.get("/api/v1/clusters/test/topology", headers=headers)
     assert r.json()["data"]["edges"] == []
     assert "TOPOLOGY_INVENTORY_MISMATCH" in r.json()["quality"]["reason_codes"]
+
+
+def test_topology_cache_respects_snapshot_expiry(topology_api):
+    client, headers, _, _, path, data = topology_api
+    data["captured_at"] = (datetime.now(timezone.utc) - timedelta(seconds=settings.TOPOLOGY_MAX_AGE_SECONDS - 2)).isoformat()
+    path.write_text(json.dumps(data), encoding="utf-8")
+    response = client.get("/api/v1/clusters/test/topology", headers=headers)
+    assert 0 <= int(response.headers["Cache-Control"].split("max-age=")[1]) <= 2

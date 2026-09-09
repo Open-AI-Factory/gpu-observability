@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends, Query
 
 from app.deps.auth import require
 from app.schemas.envelope import Envelope
-from app.schemas.errors import not_implemented
+from app.schemas.errors import PLANNED, not_implemented
 
 router = APIRouter(prefix="/events", tags=["events"], dependencies=[Depends(require("obs.events.pull"))])
 
 
-@router.get("", response_model=Envelope)
+@router.get("", response_model=Envelope, openapi_extra=PLANNED)
 def events(
-    since: str | None = Query(None, description="opaque cursor; omitted = now-24h"),
+    cursor: str | None = Query(None, description="opaque cursor; omitted = now-24h"),
     event_type: str | None = Query(None, pattern="^(correlatedMetric|anomalyEvent|rootCandidate)$"),
     severity: str | None = Query(None, pattern="^(critical|high|medium|info)$"),
     cluster_id: str | None = None,

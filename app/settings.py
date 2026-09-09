@@ -44,8 +44,7 @@ CURSOR_LIMIT_DEFAULT = int(os.getenv("OBS_CURSOR_LIMIT_DEFAULT", "100"))
 
 # --- auth ----------------------------------------------------------------------
 # dev  : this service issues HS256 tokens for OBS_DEV_USERS (prototype only).
-# oidc : tokens come from an external Keycloak; verified with its JWKS (RS256);
-#        POST /auth/token proxies the password grant so Swagger login keeps working.
+# oidc : tokens come directly from Keycloak; this API only verifies its JWKS (RS256).
 AUTH_MODE = os.getenv("OBS_AUTH_MODE", "dev").lower()
 TOKEN_TTL_SECONDS = int(os.getenv("OBS_TOKEN_TTL_SECONDS", "3600"))
 
@@ -62,6 +61,7 @@ OIDC_ISSUER = os.getenv("OBS_OIDC_ISSUER", "")  # e.g. https://keycloak.example/
 OIDC_AUDIENCE = os.getenv("OBS_OIDC_AUDIENCE", "obs-api")
 OIDC_JWKS_URL = os.getenv("OBS_OIDC_JWKS_URL", f"{OIDC_ISSUER}/protocol/openid-connect/certs" if OIDC_ISSUER else "")
 OIDC_TOKEN_URL = os.getenv("OBS_OIDC_TOKEN_URL", f"{OIDC_ISSUER}/protocol/openid-connect/token" if OIDC_ISSUER else "")
+OIDC_AUTHORIZATION_URL = os.getenv("OBS_OIDC_AUTHORIZATION_URL", f"{OIDC_ISSUER}/protocol/openid-connect/auth" if OIDC_ISSUER else "")
 OIDC_CLIENT_ID = os.getenv("OBS_OIDC_CLIENT_ID", "obs-api")
-OIDC_CLIENT_SECRET = os.getenv("OBS_OIDC_CLIENT_SECRET", "")
+OIDC_SWAGGER_CLIENT_ID = os.getenv("OBS_OIDC_SWAGGER_CLIENT_ID", "obs-api-swagger")
 OIDC_JWKS_CACHE_SECONDS = int(os.getenv("OBS_OIDC_JWKS_CACHE_SECONDS", "600"))

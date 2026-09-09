@@ -1,7 +1,7 @@
 """JWT verification and scope checks as FastAPI dependencies.
 
 Authentication lives in the dependency layer (not middleware) so OpenAPI carries the
-security scheme and Swagger UI can log in through the OAuth2 password flow.
+security scheme. Local dev login and OIDC Authorization Code + PKCE are separate.
 JWT library: joserfc (successor of the deprecated authlib.jose).
 """
 
@@ -12,7 +12,8 @@ from typing import Any
 
 import httpx
 from fastapi import Depends
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.openapi.models import OAuthFlowClientCredentials
+from fastapi.security import OAuth2AuthorizationCodeBearer, OAuth2PasswordBearer
 from joserfc import jwt
 from joserfc.errors import JoseError, InvalidKeyIdError
 from joserfc.jwk import KeySet, OctKey
@@ -23,14 +24,20 @@ from app.schemas.errors import ApiError
 
 SCOPES = {
     "obs.read": "일반 GET 조회 (tenant filter 적용)",
-    "obs.profile.write": "profile-sessions 등록·종료",
+    "obs.profile.write": "profile-sessions 등록·:stop 조기 종료",
     "obs.profile.upload": "profile-sessions/{id}/metrics 업로드 (1세부)",
     "obs.scheduler.resolve": "scheduler/profiles:resolve (FGS)",
     "obs.events.pull": "events cursor pull (AAE)",
     "obs.admin": "전체 (다른 scope를 모두 포함)",
 }
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX}/auth/token", scopes=SCOPES)
+oauth2_scheme = (
+    OAuth2AuthorizationCodeBearer(authorizationUrl=settings.OIDC_AUTHORIZATION_URL, tokenUrl=settings.OIDC_TOKEN_URL, scopes=SCOPES)
+    if settings.AUTH_MODE == "oidc"
+    else OAuth2PasswordBearer(tokenUrl=f"{settings.API_PREFIX.lstrip('/')}/auth/token", scopes=SCOPES)
+)
+if settings.AUTH_MODE == "oidc":
+    oauth2_scheme.model.flows.clientCredentials = OAuthFlowClientCredentials(tokenUrl=settings.OIDC_TOKEN_URL, scopes=SCOPES)
 
 _jwks_cache: dict[str, Any] = {"keys": None, "url": None, "fetched_at": 0.0, "attempted_at": 0.0}
 _jwks_lock = Lock()

@@ -2,9 +2,10 @@
 
 from typing import Any, NoReturn
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
 from app.schemas.envelope import ErrorBody, correlation_id_of
 
@@ -22,6 +23,8 @@ HTTP_CODES = {
     501: "NOT_IMPLEMENTED",
     503: "BACKEND_UNAVAILABLE",
 }
+
+PLANNED = {"x-implementation-status": "planned"}
 
 
 class ApiError(Exception):

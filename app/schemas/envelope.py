@@ -1,7 +1,7 @@
 """Common response envelope: {schema_version, data, quality, meta, links} and error body."""
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Generic, TypeVar
 from uuid import uuid4
 
 from fastapi import Request
@@ -32,15 +32,20 @@ class Meta(BaseModel):
     generated_at: datetime
     next_cursor: str | None = None
     total: int | None = None
+    page: int | None = None
+    limit: int | None = None
 
 
 class Links(BaseModel):
     evidence: list[str] = Field(default_factory=list)
 
 
-class Envelope(BaseModel):
+Data = TypeVar("Data")
+
+
+class Envelope(BaseModel, Generic[Data]):
     schema_version: str = SCHEMA_VERSION
-    data: Any
+    data: Data
     quality: Quality
     meta: Meta
     links: Links = Field(default_factory=Links)
@@ -71,15 +76,21 @@ def envelope(
     sources: list[str] | None = None,
     next_cursor: str | None = None,
     total: int | None = None,
+    page: int | None = None,
+    limit: int | None = None,
 ) -> Envelope:
     """Build an envelope. Missing values are never coerced to 0; callers mark them via quality."""
     return Envelope(
+        schema_version=SCHEMA_VERSION,
         data=data,
+        links=Links(evidence=[]),
         quality=Quality(status=status, reason_codes=reason_codes or [], sources=sources or []),
         meta=Meta(
             correlation_id=correlation_id or correlation_id_of(request),
             generated_at=datetime.now(timezone.utc),
             next_cursor=next_cursor,
             total=total,
+            page=page,
+            limit=limit,
         ),
     )

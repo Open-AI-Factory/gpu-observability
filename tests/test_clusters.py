@@ -44,10 +44,10 @@ def test_cluster_list_detail_alias_and_shared_snapshot(infrastructure_api):
 
 def test_cluster_nodes_default_gpu_filter_and_pagination(infrastructure_api):
     client, headers, _, _ = infrastructure_api
-    body = client.get("/api/v1/clusters/test/nodes?limit=2", headers=headers).json()
+    body = client.get("/api/v1/clusters/test/nodes?gpu_only=true&limit=2", headers=headers).json()
     assert body["meta"]["total"] == 3 and len(body["data"]) == 2
     assert all(row["has_gpu"] for row in body["data"])
-    body = client.get("/api/v1/clusters/test/nodes?gpu_only=false", headers=headers).json()
+    body = client.get("/api/v1/clusters/test/nodes", headers=headers).json()
     assert body["meta"]["total"] == 4
     cpu = next(row for row in body["data"] if row["node_name"] == "node-cpu")
     assert cpu["allocatable"]["cpu"] == 0 and cpu["gpu_count"] == 0

@@ -1,6 +1,6 @@
 from enum import Enum
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SessionMode(str, Enum):
@@ -9,12 +9,14 @@ class SessionMode(str, Enum):
 
 
 class SessionBudget(BaseModel):
-    cpu_core: float = 0.5
-    memory_mib: int = 512
-    output_mib: int = 256
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    cpu_core: float = Field(default=0.5, gt=0)
+    memory_mib: int = Field(default=512, gt=0)
+    output_mib: int = Field(default=256, gt=0)
 
 
 class ProfileSessionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     workload_id: str | None = None
     run_id: str | None = None
     pod_uid: str | None = None
@@ -27,6 +29,6 @@ class ProfileSessionCreate(BaseModel):
 
     @model_validator(mode="after")
     def _one_target(self) -> "ProfileSessionCreate":
-        if not (self.workload_id or self.run_id or self.pod_uid):
-            raise ValueError("one of workload_id, run_id, pod_uid is required")
+        if sum(value is not None for value in (self.workload_id, self.run_id, self.pod_uid)) != 1 or not any((self.workload_id, self.run_id, self.pod_uid)):
+            raise ValueError("exactly one nonempty workload_id, run_id or pod_uid is required")
         return self

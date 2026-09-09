@@ -1,25 +1,29 @@
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.deps.params import Page, TimeRange, page, time_range
+from app import settings
+from app.deps.params import Page, TimeRange, TimeWindow, page, time_range, time_window
 from app.schemas.envelope import Envelope, envelope
-from app.schemas.errors import not_implemented
+from app.schemas.errors import PLANNED, not_implemented
+from app.schemas.resources import GPUAnomaly, GPUDetail, GPURecord, MetricSeries
 from app.services.gpus import GPUService, absent, cluster_uid, get_gpu_service
 
 router = APIRouter(prefix="/gpus", tags=["gpus"])
 
 
-@router.get("", response_model=Envelope)
+@router.get("", response_model=Envelope[list[GPURecord]], response_model_exclude_unset=True)
 async def list_gpus(
     request: Request,
     cluster_id: str | None = None,
     node_name: str | None = None,
     gpu_vendor: str | None = None,
     gpu_model: str | None = None,
-    capability_profile: str | None = None,
+    capability_profile: str | None = Query(None, pattern="^(" + "|".join(settings.CAPABILITY_PROFILES) + ")$"),
     allocation_mode: str | None = Query(None, pattern="^(physical|extended_resource|mig|passthrough|dra)$"),
     allocated: bool | None = None,
+    include: Literal["metrics"] | None = None,
     paging: Page = Depends(page),
     service: GPUService = Depends(get_gpu_service),
 ) -> Envelope:
@@ -31,13 +35,17 @@ async def list_gpus(
     if allocated is not None:
         # Allocation is unknown. Neither true nor false may match an unknown value.
         rows = []
-    data = [{k: v for k, v in row.items() if k != "metrics"} for row in rows]
+    data = [{k: v for k, v in row.items() if k != "metrics" or include == "metrics"} for row in rows]
     offset = (paging.page - 1) * paging.limit
-    return envelope(data[offset:offset + paging.limit], request=request, total=len(data), status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"NOT_INSTRUMENTED"}), sources=["dcgm", "kube-state-metrics"])
+    selected = data[offset:offset + paging.limit]
+    reasons = snapshot.reasons | {"NOT_INSTRUMENTED"}
+    if include == "metrics":
+        reasons.update(reason for row in selected for metric in row["metrics"] for reason in metric["reason_codes"])
+    return envelope(selected, request=request, total=len(data), page=paging.page, limit=paging.limit, status="stale" if snapshot.stale else "partial", reason_codes=sorted(reasons), sources=["dcgm", "kube-state-metrics"])
 
 
 # literal segment must be declared before /{gpu_uuid}
-@router.get("/anomalies", response_model=Envelope)
+@router.get("/anomalies", response_model=Envelope[list[GPUAnomaly]], response_model_exclude_unset=True)
 async def anomalies(
     request: Request,
     cluster_id: str | None = None,
@@ -45,7 +53,7 @@ async def anomalies(
     severity: str | None = None,
     reason: str | None = None,
     source: str | None = None,
-    window: TimeRange = Depends(time_range),
+    window: TimeWindow = Depends(time_window),
     paging: Page = Depends(page),
     service: GPUService = Depends(get_gpu_service),
 ) -> Envelope:
@@ -64,10 +72,10 @@ async def anomalies(
         ):
             rows.append(row)
     offset = (paging.page - 1) * paging.limit
-    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"HISTORY_NOT_AVAILABLE"}), sources=["prometheus_rule"])
+    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), page=paging.page, limit=paging.limit, status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"HISTORY_NOT_AVAILABLE"}), sources=["prometheus_rule"])
 
 
-@router.get("/{gpu_uuid}", response_model=Envelope)
+@router.get("/{gpu_uuid}", response_model=Envelope[GPUDetail], response_model_exclude_unset=True)
 async def get_gpu(gpu_uuid: str, request: Request, service: GPUService = Depends(get_gpu_service)) -> Envelope:
     snapshot = await service.snapshot()
     gpu, child = service.resolve(snapshot, gpu_uuid)
@@ -83,28 +91,28 @@ async def get_gpu(gpu_uuid: str, request: Request, service: GPUService = Depends
     return envelope(gpu, request=request, status="stale" if snapshot.stale else "partial", reason_codes=sorted(reasons), sources=["dcgm", "prometheus_rule"])
 
 
-@router.get("/{gpu_uuid}/metrics", response_model=Envelope)
+@router.get("/{gpu_uuid}/metrics", response_model=Envelope[list[MetricSeries]], response_model_exclude_unset=True)
 async def gpu_metrics(
     gpu_uuid: str,
     request: Request,
-    metric: list[str] | None = Query(None, description="standard_name, repeatable"),
+    standard_name: list[str] | None = Query(None, description="catalog standard_name, repeatable"),
     entity_scope: str | None = Query(None, pattern="^(physical_gpu|gpu_instance)$"),
     include_native: bool = True,
     window: TimeRange = Depends(time_range),
     service: GPUService = Depends(get_gpu_service),
 ) -> Envelope:
-    rows, reasons = await service.metrics(gpu_uuid, window, metric, entity_scope, include_native)
+    rows, reasons = await service.metrics(gpu_uuid, window, standard_name, entity_scope, include_native)
     status = "partial" if reasons or any(row["availability"] != "available" for row in rows) else "available"
     if reasons == {"STALE_SAMPLE"}:
         status = "stale"
     return envelope(rows, request=request, status=status, reason_codes=sorted(reasons), sources=["dcgm"])
 
 
-@router.get("/{gpu_uuid}/instances", response_model=Envelope)
+@router.get("/{gpu_uuid}/instances", response_model=Envelope, openapi_extra=PLANNED)
 def gpu_instances(gpu_uuid: str, as_of: str | None = None) -> Envelope:
     not_implemented("gpus.instances")
 
 
-@router.get("/{gpu_uuid}/allocations", response_model=Envelope)
-def gpu_allocations(gpu_uuid: str, window: TimeRange = Depends(time_range), paging: Page = Depends(page)) -> Envelope:
+@router.get("/{gpu_uuid}/allocations", response_model=Envelope, openapi_extra=PLANNED)
+def gpu_allocations(gpu_uuid: str, window: TimeWindow = Depends(time_window), paging: Page = Depends(page)) -> Envelope:
     not_implemented("gpus.allocations")

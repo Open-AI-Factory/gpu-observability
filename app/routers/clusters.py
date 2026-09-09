@@ -3,6 +3,7 @@ from collections import Counter
 from fastapi import APIRouter, Depends, Request
 
 from app.schemas.envelope import Envelope, envelope
+from app.schemas.resources import ClusterRecord, GPUSummary, NodeRecord
 from app import settings
 from app.deps.params import Page, page
 from app.services.gpus import GPUService, absent, cluster_uid, get_gpu_service
@@ -11,15 +12,15 @@ from app.services.infrastructure import cluster_record, node_records, quality
 router = APIRouter(prefix="/clusters", tags=["clusters"])
 
 
-@router.get("", response_model=Envelope)
-async def list_clusters(request: Request, service: GPUService = Depends(get_gpu_service)) -> Envelope:
+@router.get("", response_model=Envelope[list[ClusterRecord]], response_model_exclude_unset=True)
+async def list_clusters(request: Request, paging: Page = Depends(page), service: GPUService = Depends(get_gpu_service)) -> Envelope:
     snapshot = await service.snapshot()
     data = cluster_record(service, snapshot, node_records(service, snapshot))
     status, reasons = quality(snapshot, [data])
-    return envelope([data], request=request, total=1, status=status, reason_codes=reasons, sources=["kube-state-metrics", "dcgm"])
+    return envelope([data] if paging.page == 1 else [], request=request, total=1, page=paging.page, limit=paging.limit, status=status, reason_codes=reasons, sources=["kube-state-metrics", "dcgm"])
 
 
-@router.get("/{cluster_id}", response_model=Envelope)
+@router.get("/{cluster_id}", response_model=Envelope[ClusterRecord], response_model_exclude_unset=True)
 async def get_cluster(cluster_id: str, request: Request, service: GPUService = Depends(get_gpu_service)) -> Envelope:
     cluster_uid(cluster_id)
     snapshot = await service.snapshot()
@@ -28,7 +29,7 @@ async def get_cluster(cluster_id: str, request: Request, service: GPUService = D
     return envelope(data, request=request, status=status, reason_codes=reasons, sources=["kube-state-metrics", "dcgm"])
 
 
-@router.get("/{cluster_id}/gpu-summary", response_model=Envelope)
+@router.get("/{cluster_id}/gpu-summary", response_model=Envelope[GPUSummary], response_model_exclude_unset=True)
 async def gpu_summary(cluster_id: str, request: Request, service: GPUService = Depends(get_gpu_service)) -> Envelope:
     uid = cluster_uid(cluster_id)
     snapshot = await service.snapshot()
@@ -65,11 +66,11 @@ async def gpu_summary(cluster_id: str, request: Request, service: GPUService = D
     return envelope(data, request=request, status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"NOT_INSTRUMENTED"}), sources=["dcgm", "kube-state-metrics", "prometheus_rule"])
 
 
-@router.get("/{cluster_id}/nodes", response_model=Envelope)
-async def cluster_nodes(cluster_id: str, request: Request, gpu_only: bool = True, paging: Page = Depends(page), service: GPUService = Depends(get_gpu_service)) -> Envelope:
+@router.get("/{cluster_id}/nodes", response_model=Envelope[list[NodeRecord]], response_model_exclude_unset=True)
+async def cluster_nodes(cluster_id: str, request: Request, gpu_only: bool = False, paging: Page = Depends(page), service: GPUService = Depends(get_gpu_service)) -> Envelope:
     cluster_uid(cluster_id)
     snapshot = await service.snapshot()
     rows = [row for row in node_records(service, snapshot) if not gpu_only or row["has_gpu"]]
     status, reasons = quality(snapshot, rows)
     offset = (paging.page - 1) * paging.limit
-    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), status=status, reason_codes=reasons, sources=["kube-state-metrics", "dcgm"])
+    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), page=paging.page, limit=paging.limit, status=status, reason_codes=reasons, sources=["kube-state-metrics", "dcgm"])

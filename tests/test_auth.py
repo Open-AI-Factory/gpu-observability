@@ -54,7 +54,7 @@ def test_swagger_style_token_request():
     assert r.json()["token_type"] == "bearer"
     assert client.get("/docs").status_code == 200
     flows = client.get("/openapi.json").json()["components"]["securitySchemes"]["OAuth2PasswordBearer"]["flows"]
-    assert flows["password"]["tokenUrl"] == "/api/v1/auth/token"
+    assert flows["password"]["tokenUrl"] == "api/v1/auth/token"
 
 
 def test_me_reports_scopes():
@@ -118,7 +118,7 @@ def test_client_roles_do_not_cross_audiences():
 
 
 @pytest.mark.parametrize("scope,path,body", [
-    ("obs.scheduler.resolve", "/scheduler/profiles:resolve", {"request_id": "r", "workload_signature": {}, "candidates": []}),
+    ("obs.scheduler.resolve", "/scheduler/profiles:resolve", {"request_id": "r", "workload_signature": {}, "candidates": [{"cluster_id": "test", "node_name": "node-a", "resource_name": "nvidia.com/gpu"}]}),
     ("obs.profile.upload", "/profile-sessions/ps-1/metrics", []),
     ("obs.profile.write", "/profile-sessions", {"workload_id": "w", "mode": "detailed", "trigger_source": "user_api"}),
 ])
@@ -168,14 +168,13 @@ def test_oidc_rotation_and_no_refresh_for_expiry(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("status,body,expected", [(503, "upstream secret", 503), (200, {}, 503), (400, {"error": "invalid_grant", "error_description": "secret"}, 401), (400, {"error": "invalid_client"}, 503)])
-def test_oidc_errors_are_sanitized(monkeypatch, status, body, expected):
+def test_oidc_never_proxies_user_passwords(monkeypatch):
     configure_oidc(monkeypatch)
-    from app.routers import auth as routes
-    monkeypatch.setattr(routes.httpx, "post", lambda url, **kwargs: httpx.Response(status, json=body, request=httpx.Request("POST", url)))
+    def unexpected(*args, **kwargs):
+        pytest.fail("OIDC resource server must not request a password grant")
+    monkeypatch.setattr(httpx, "post", unexpected)
     r = client.post("/api/v1/auth/token", data={"username": "u", "password": "p"})
-    assert r.status_code == expected
-    assert "secret" not in r.text
+    assert r.status_code == 404
 
 
 def test_invalid_mode_fails_closed(monkeypatch):

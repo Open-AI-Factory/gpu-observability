@@ -92,9 +92,9 @@ def test_inventory_deduplicates_resources_and_paginates(gpu_api):
 
 def test_node_filter_unknown_allocation_and_missing_gpu(gpu_api):
     client, auth, _, _ = gpu_api
-    rows = client.get("/api/v1/nodes/node-a/gpus", headers=auth).json()["data"]
+    rows = client.get("/api/v1/clusters/test/nodes/node-a/gpus", headers=auth).json()["data"]
     assert [row["gpu_uuid"] for row in rows] == ["GPU-a"]
-    assert client.get("/api/v1/nodes/unknown/gpus", headers=auth).status_code == 404
+    assert client.get("/api/v1/clusters/test/nodes/unknown/gpus", headers=auth).status_code == 404
     assert client.get("/api/v1/gpus/GPU-unknown", headers=auth).status_code == 404
     assert client.get("/api/v1/gpus?allocated=false", headers=auth).json()["data"] == []
 
@@ -159,7 +159,7 @@ def test_summary_keeps_physical_mig_and_resources_separate(gpu_api):
 
 def test_metrics_range_clamp_mapping_and_raw_label_privacy(gpu_api):
     client, auth, control, _ = gpu_api
-    params = {"start": datetime.fromtimestamp(control["now"] - 120, timezone.utc).isoformat(), "end": datetime.fromtimestamp(control["now"], timezone.utc).isoformat(), "step": 5, "metric": "gpu_utilization_ratio", "include_native": "false"}
+    params = {"start": datetime.fromtimestamp(control["now"] - 120, timezone.utc).isoformat(), "end": datetime.fromtimestamp(control["now"], timezone.utc).isoformat(), "step": 5, "standard_name": "gpu_utilization_ratio", "include_native": "false"}
     r = client.get("/api/v1/gpus/GPU-a/metrics", params=params, headers=auth)
     assert r.status_code == 200, r.text
     body = r.json()
@@ -175,9 +175,9 @@ def test_metrics_range_clamp_mapping_and_raw_label_privacy(gpu_api):
 
 
 @pytest.mark.parametrize("params,code", [
-    ({"metric": "unknown"}, "UNKNOWN_STANDARD_NAME"),
-    ({"metric": "gpu_power_watts", "aggregation": "rate"}, "INVALID_PARAMETER"),
-    ({"metric": "gpu_energy_joules_total", "aggregation": "mean"}, "INVALID_PARAMETER"),
+    ({"standard_name": "unknown"}, "UNKNOWN_STANDARD_NAME"),
+    ({"standard_name": "gpu_power_watts", "aggregation": "rate"}, "INVALID_PARAMETER"),
+    ({"standard_name": "gpu_energy_joules_total", "aggregation": "mean"}, "INVALID_PARAMETER"),
     ({"start": "2026-01-01T00:00:00Z", "end": "2026-01-09T00:00:00Z"}, "INVALID_TIME_RANGE"),
     ({"start": "2026-01-01T00:00:00", "end": "2026-01-01T01:00:00Z"}, "INVALID_TIME_RANGE"),
 ])
@@ -190,7 +190,7 @@ def test_metrics_invalid_inputs_do_not_query_sources(gpu_api, params, code):
 
 def test_rate_uses_prometheus_reset_aware_rate(gpu_api):
     client, auth, control, _ = gpu_api
-    r = client.get("/api/v1/gpus/GPU-a/metrics?metric=gpu_energy_joules_total&aggregation=rate", headers=auth)
+    r = client.get("/api/v1/gpus/GPU-a/metrics?standard_name=gpu_energy_joules_total&aggregation=rate", headers=auth)
     assert r.status_code == 200
     queries = [req.url.params["query"] for req in control["calls"] if req.url.path.endswith("query_range")]
     assert "rate(" in queries[0] and "[120s]" in queries[0]
@@ -264,7 +264,7 @@ def test_inventory_computed_once_and_detail_does_not_mutate_cache(gpu_api, monke
 
 @pytest.mark.parametrize("gpu,params", [
     ("GPU-a", {"start": "2026-09-01T00:00:00Z", "end": "2026-09-08T00:00:00Z"}),
-    ("MIG-one", {"metric": "gpu_framebuffer_used_bytes", "start": "2026-09-01T00:00:00Z", "end": "2026-09-01T01:00:00Z"}),
+    ("MIG-one", {"standard_name": "gpu_framebuffer_used_bytes", "start": "2026-09-01T00:00:00Z", "end": "2026-09-01T01:00:00Z"}),
 ])
 def test_metrics_known_series_limit_precedes_range_download(gpu_api, monkeypatch, gpu, params):
     client, auth, control, _ = gpu_api
@@ -315,7 +315,7 @@ def test_concurrent_inventory_requests_share_one_refresh(gpu_api):
 def test_prometheus_source_sample_age_is_not_replaced_with_evaluation_time(gpu_api):
     client, auth, control, _ = gpu_api
     control["sample_age"] = 90
-    r = client.get("/api/v1/gpus/GPU-a/metrics?metric=gpu_utilization_ratio", headers=auth)
+    r = client.get("/api/v1/gpus/GPU-a/metrics?standard_name=gpu_utilization_ratio", headers=auth)
     assert r.status_code == 200
     row = r.json()["data"][0]
     assert row["freshness_seconds"] == 90 and row["availability"] == "degraded"

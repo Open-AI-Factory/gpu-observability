@@ -6,10 +6,11 @@ import json
 from fastapi import APIRouter, Request, Response
 
 from app import settings
-from app.adapters.catalog import load_catalog
+from app.adapters.catalog import Metric, load_catalog
 
 from app.schemas.envelope import QUALITY_STATUS, Envelope, envelope
 from app.schemas.errors import ApiError, HTTP_CODES
+from app.schemas.resources import CapabilityCatalog
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -43,7 +44,7 @@ def cached_catalog(data: object, request: Request, response: Response):
     return envelope(data, request=request, sources=["catalog"])
 
 
-@router.get("/reason-codes", response_model=Envelope)
+@router.get("/reason-codes", response_model=Envelope[dict[str, list[str]]], response_model_exclude_unset=True, responses={304: {"description": "Not modified; no body"}})
 def reason_codes(request: Request, response: Response):
     return cached_catalog(
         {
@@ -62,7 +63,7 @@ def reason_codes(request: Request, response: Response):
     )
 
 
-@router.get("/capability-profiles", response_model=Envelope)
+@router.get("/capability-profiles", response_model=Envelope[CapabilityCatalog], response_model_exclude_unset=True, responses={304: {"description": "Not modified; no body"}})
 def capability_profiles(request: Request, response: Response):
     rows = load_catalog()
     return cached_catalog({"capability_profile": settings.CAPABILITY_PROFILES, "profiles": [
@@ -71,7 +72,7 @@ def capability_profiles(request: Request, response: Response):
     ]}, request, response)
 
 
-@router.get("/metrics", response_model=Envelope)
+@router.get("/metrics", response_model=Envelope[list[Metric]], response_model_exclude_unset=True, responses={304: {"description": "Not modified; no body"}})
 def metrics(request: Request, response: Response, vendor: str | None = None, mapping_version: str | None = None, standard_name: str | None = None):
     rows = load_catalog()
     if standard_name is not None and standard_name not in {row.standard_name for row in rows}:

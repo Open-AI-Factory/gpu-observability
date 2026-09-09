@@ -14,7 +14,7 @@ pip install -e ".[dev]"
 python -m app --reload --env-file .env
 ```
 
-- Swagger: `http://localhost:9001/docs` — 우측 상단 **Authorize**에서 username/password 입력 → `/api/v1/auth/token`으로 토큰을 받아 이후 요청에 자동 첨부
+- Swagger: `http://localhost:9001/docs` — **Authorize**에서 dev는 로컬 로그인, OIDC는 Keycloak 로그인
 - liveness/readiness: `GET /healthz`, `GET /readyz` (인증 없음)
 - 계약 enum: `GET /api/v1/catalog/reason-codes`, `GET /api/v1/auth/scopes`
 
@@ -27,12 +27,14 @@ python -m app --reload --env-file .env
 | 모드(`OBS_AUTH_MODE`) | 토큰 발급 | 검증 |
 |---|---|---|
 | `dev`(기본) | `POST /api/v1/auth/token`이 HS256 토큰 발급. 계정은 `OBS_DEV_USERS`(기본 `admin/admin`=obs.admin, `viewer/viewer`=obs.read, `scheduler/scheduler`) | `OBS_JWT_SECRET` |
-| `oidc` | 외부 Keycloak. `/auth/token`은 password grant를 Keycloak으로 프록시(Swagger 로그인 유지) | Keycloak JWKS(RS256), `iss`·`aud`·`sub`·`exp` 필수 검사 |
+| `oidc` | Keycloak 직접 발급. 사용자/Swagger는 Authorization Code + PKCE, 기관 서비스는 client credentials. 로컬 `/auth/token` 없음 | Keycloak JWKS(RS256), `iss`·`aud`·`sub`·`exp` 필수 검사 |
 
-- 인증은 FastAPI 의존성 계층(`OAuth2PasswordBearer`)에서 처리하고, 미들웨어는 `X-GPUORC-Correlation-Id` 발급·전파만 담당합니다.
+- 인증은 FastAPI 의존성 계층에서 처리하고, 미들웨어는 `X-GPUORC-Correlation-Id` 발급·전파만 담당합니다. API는 Keycloak 사용자 비밀번호나 기관 client secret을 중계하지 않습니다.
 - 일반 조회는 `obs.read`, 전용 경로는 `obs.profile.write`(세션 등록·종료), `obs.profile.upload`(결과 업로드), `obs.scheduler.resolve`(`profiles:resolve`·ledger), `obs.events.pull`(`/events`)를 각각 검사합니다. 전용 scope에 `obs.read`를 추가 요구하지 않습니다. `obs.admin`은 전체를 포함합니다.
 - Keycloak 클레임 매핑: `scope` + `realm_access.roles` + 설정한 `OBS_OIDC_CLIENT_ID`의 `resource_access` 역할. 다른 client 역할은 무시합니다.
 - 오류: `401 UNAUTHENTICATED`/`INVALID_TOKEN`/`INVALID_CREDENTIALS`, `403 INSUFFICIENT_SCOPE`. 본문은 `{code, message, details, correlation_id}`.
+
+OIDC Swagger용 public client(`OBS_OIDC_SWAGGER_CLIENT_ID`)에는 PKCE와 `/docs/oauth2-redirect`의 정확한 redirect URI·web origin을 등록합니다. 기관별 confidential client는 Keycloak에서 별도 등록하고 필요한 scope와 `OBS_OIDC_AUDIENCE`를 발급받도록 설정합니다. client secret은 기관 측에만 둡니다. realm·tenant 관계·rate limit의 실제 운영 검증은 별도입니다.
 
 ## 테스트
 
@@ -42,22 +44,40 @@ pytest
 
 ## GPU BFF v0
 
-동작 경로는 `/catalog/{metrics,capability-profiles,reason-codes}`, `/gpus`, `/gpus/{uuid}`, `/gpus/{uuid}/metrics`, `/gpus/anomalies`, `/nodes/{name}/gpus`, `/clusters/{id}/gpu-summary`입니다. catalog에는 ETag·조건부 GET을 적용합니다.
+동작 경로는 `/catalog/{metrics,capability-profiles,reason-codes}`, `/gpus`, `/gpus/{uuid}`, `/gpus/{uuid}/metrics`, `/gpus/anomalies`, `/clusters/{id}/nodes/{name}/gpus`, `/clusters/{id}/gpu-summary`입니다. catalog에는 ETag·조건부 GET을 적용합니다. `/gpus?include=metrics`는 최신 metric 요약을 한 목록에 포함해 카드별 상세 호출을 줄입니다.
 
-`/clusters`, `/clusters/{id}`, `/clusters/{id}/nodes`도 제공하며 관리자 권한이 필요합니다. 표시 이름은 `OBS_CLUSTER_NAME`, 식별자는 `OBS_CLUSTER_UID`입니다. 클러스터 Node 목록은 `gpu_only=true`가 기본이고 `page/limit`을 지원합니다. Kubernetes version은 API server metric으로 확인하며, KSM의 `system_uuid`를 Node UID로 대체하지 않습니다.
+`/clusters`, `/clusters/{id}`, `/clusters/{id}/nodes`도 제공하며 관리자 권한이 필요합니다. 표시 이름은 `OBS_CLUSTER_NAME`, 식별자는 `OBS_CLUSTER_UID`입니다. Node 목록은 전체가 기본이며 GPU Node만 필요하면 `gpu_only=true`를 지정합니다. offset 목록은 `page/limit`과 `meta.page/limit/total`을 제공합니다. Kubernetes version은 API server metric으로 확인하며, KSM의 `system_uuid`를 Node UID로 대체하지 않습니다.
 
-`/nodes`는 전체 Node 목록과 `cluster_id/capability_profile/gpu_vendor` 필터·pagination, `/nodes/{name}`은 OS·kernel·runtime·조건·자원·GPU 요약을 제공합니다. Node watch가 연결되면 Kubernetes UID와 자원 값을 우선하며, KSM fallback의 UID는 `null`이고 `identity_status=DERIVED`입니다.
+`/nodes`는 전체 Node 목록과 `cluster_id/capability_profile/gpu_vendor` 필터·pagination, `/clusters/{id}/nodes/{name}`은 OS·kernel·runtime·조건·자원·GPU 요약을 제공합니다. Node watch가 연결되면 Kubernetes UID와 자원 값을 우선하며, KSM fallback의 UID는 `null`이고 `identity_status=DERIVED`입니다.
 
-`/topologies/{cluster_id}`는 현재 inventory와 `OBS_TOPOLOGY_SNAPSHOT_PATH`의 실측 JSON을 조합합니다. 형식은 `gpuorc.topology.v1`이며 `cluster_uid/version/captured_at/gpus/edges`를 포함합니다([검증 모델](./app/adapters/topology.py)). API 요청은 GPU 명령을 실행하지 않습니다. 기본 갱신 기대는 1일(`OBS_TOPOLOGY_MAX_AGE_SECONDS`)이며 경과 시 `stale`, 미설정은 빈 hardware edges와 `partial`입니다. `version` 일치 조회와 ETag `304`를 지원합니다. 미측정 NVLink·NIC·bandwidth는 결측으로 표시합니다. `.env`의 snapshot 경로를 바꾸면 서버를 재시작합니다.
+`/clusters/{cluster_id}/topology`는 현재 inventory와 `OBS_TOPOLOGY_SNAPSHOT_PATH`의 실측 JSON을 조합합니다. 입력 형식은 `gpuorc.topology.v1`이며 `cluster_uid/version/captured_at/gpus/edges`를 포함합니다([검증 모델](./app/adapters/topology.py)). API 응답은 `nodes/edges/coverage`입니다. 기본 측정 갱신 기대는 1일(`OBS_TOPOLOGY_MAX_AGE_SECONDS`)이며 경과 시 `stale`, 미설정은 빈 hardware edges와 `partial`입니다. `version` 일치 조회와 ETag `304`를 지원하고 HTTP cache는 inventory·측정 자료의 잔여 유효시간까지만 허용합니다. 미측정 NVLink·NIC·bandwidth는 결측입니다. `.env`의 snapshot 경로를 바꾸면 서버를 재시작합니다.
 
 - `OBS_CLUSTER_UID`, `OBS_PROMETHEUS_URL`을 설정합니다. 단일 원천의 alias는 `OBS_CLUSTER_ALIASES`, 다중 클러스터 TSDB의 필수 matcher는 `OBS_PROMETHEUS_CLUSTER_ID`입니다.
 - GPU 경로는 PG 소유 관계 구현 전까지 `obs.admin`만 허용합니다. `obs.read`만 있으면 원천 호출 전에 `403 TENANT_BINDING_MISSING`입니다. catalog는 `obs.read`로 조회합니다.
 - `OBS_KUBE_API_URL`을 설정하면 Node list/watch 캐시를 사용합니다. capability는 `OBS_NODE_CAPABILITY_PROFILES` JSON(`node_name`→profile), `OBS_KUBE_CAPABILITY_LABEL`의 Node label 순으로 적용합니다. instance 라벨만 있고 정책 설정이 없으면 `unmeasured`이며 `PROF_*` 부재만으로 DCP OFF를 추정하지 않습니다. 토큰·CA 파일은 환경변수로 주입합니다.
 - passthrough는 `OBS_PASSTHROUGH_RESOURCES`에 원본 resource 이름을 지정해야 표시됩니다. UUID는 `null`, 수량은 `resource_count`입니다. summary는 물리 GPU·MIG instance·resource 수를 분리합니다. 할당 정보·사용 가능한 GPU 수는 `absent/not_instrumented`입니다.
-- 시계열은 UTC `start/end`, 최대 7일입니다. DCGM M1 `step` 하한은 30초이며 작은 요청은 clamp합니다. `points`는 Prometheus 평가 시각, `source_timestamps`는 Prometheus 저장 표본 시각(일반적으로 scrape 시각)입니다. DCGM 내부 collect epoch를 뜻하지 않습니다. gauge 집계는 동일 저장 표본을 중복 계산하지 않습니다. counter의 `rate`는 Prometheus의 reset-aware rate를 사용합니다.
+- 시계열 선택은 반복 query `standard_name`입니다. timezone이 있는 RFC 3339 `start/end`를 UTC로 정규화하며 최대 7일입니다. DCGM M1 `step` 하한은 30초이며 작은 요청은 clamp합니다. `points`는 Prometheus 평가 시각, `source_timestamps`는 저장 표본 시각이며 둘 다 Unix seconds입니다. DCGM 내부 collect epoch를 뜻하지 않습니다. gauge 집계는 동일 저장 표본을 중복 계산하지 않습니다. counter의 `rate`는 Prometheus의 reset-aware rate를 사용합니다.
 - GPU anomaly는 현재 alert snapshot이며 과거 resolved alert를 복원하지 않습니다. 상세의 Event·할당, `/gpus/{uuid}/instances`·`allocations`와 나머지 미구현 경로는 후속 범위입니다. `/readyz`는 아직 설정 확인 골격입니다.
 
 기본 cache TTL은 30초, 원천 장애 시 보존 상한은 120초입니다. 일부 실패는 `200 partial`, 보존된 응답은 `200 stale`, 조회 가능한 원천과 cache가 모두 없으면 `503`입니다. 테스트는 합성 응답과 HTTP mock을 사용하며 실제 클러스터·Keycloak 연동 검증은 별도입니다.
+
+최대 7일 범위 안에서도 series·point 예산을 넘으면 `429 SERIES_LIMIT_EXCEEDED`입니다. `standard_name`을 줄이거나 `step`을 늘려 재요청합니다. 목록의 `include=metrics`는 최신 요약이며 다수 GPU의 전체 시계열을 무제한으로 묶지 않습니다.
+
+## 외부 연동 계약
+
+현재는 `pre-integration` 계약입니다. OpenAPI의 `x-implementation-status=implemented`는 구현 상태이고 실제 원천·기관 연동 검증을 뜻하지 않습니다. `[planned]` 경로는 유효 요청도 `501`입니다. 구현 응답의 data 모델·nullable 필드·오류 모델은 `/openapi.json`에 포함됩니다. 미지원 query·단일값 중복은 `400`, body 오타·형식 오류는 `422`입니다. `step/aggregation`은 시계열 경로에서만 받습니다.
+
+```text
+GET /api/v1/clusters
+GET /api/v1/gpus?cluster_id=<cluster_uid>&include=metrics&limit=50
+GET /api/v1/gpus/<gpu_uuid>/metrics?standard_name=gpu_power_watts&standard_name=gpu_utilization_ratio
+GET /api/v1/clusters/<cluster_uid>/nodes/<node_name>
+GET /api/v1/clusters/<cluster_uid>/topology
+```
+
+세션 종료는 기록을 남기는 `POST /profile-sessions/{id}:stop`, 이벤트 재개는 `cursor`, inference 모델명은 `/inference/models/saturation?model_name=org%2Fmodel`로 정리했습니다. 이 세 기능은 아직 골격입니다. 기존 `/nodes/{name}`, `/topologies/{id}`, `metric`, `since`, 세션 `DELETE` 호환 경로는 제공하지 않습니다.
+
+OBS는 별도 Service/host의 응용 API입니다. Kubernetes API server의 `/api`·`/apis`와 같은 host 경로에 겹쳐 배치하지 않습니다. gateway가 `/obs`를 제거한다면 `python -m app --root-path /obs`로 외부 prefix를 전달합니다. Kubernetes `watch/resourceVersion/continue`는 OBS query가 아닙니다. 배포 전 gateway rate limit·CORS·readiness, tenant 관계와 기관별 최소 권한을 검증해야 합니다.
 
 ## 구조
 
