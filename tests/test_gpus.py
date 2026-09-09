@@ -199,3 +199,17 @@ def test_gauge_aggregate_does_not_double_count_repeated_source_samples():
     row = {"metric_type": "gauge", "points": [[100, 2], [115, 2], [130, 4]], "source_timestamps": [[100, 100], [115, 100], [130, 130]]}
     aggregate([row], "mean")
     assert row["value"] == 3
+
+
+def test_anomalies_literal_route_filters_time_and_keeps_unattributed_alert(gpu_api):
+    client, auth, _, _ = gpu_api
+    params = {"start": "2026-09-09T00:00:00Z", "end": "2026-09-09T01:00:00Z"}
+    r = client.get("/api/v1/gpus/anomalies", params=params, headers=auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["meta"]["total"] == 2
+    assert body["data"][0]["gpu_uuid"] is None
+    assert "HISTORY_NOT_AVAILABLE" in body["quality"]["reason_codes"]
+    r = client.get("/api/v1/gpus/anomalies", params={**params, "node_name": "node-a", "severity": "critical"}, headers=auth)
+    assert [row["gpu_uuid"] for row in r.json()["data"]] == ["GPU-a"]
+    assert client.get("/api/v1/gpus/anomalies", params={**params, "start": "2026-09-09T00:50:00Z"}, headers=auth).json()["data"] == []

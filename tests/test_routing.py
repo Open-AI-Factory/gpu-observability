@@ -42,10 +42,8 @@ def test_openapi_contains_routing_tree():
 
 
 def test_literal_segment_wins_over_path_param():
-    token = login("viewer", "viewer")
-    r = client.get("/api/v1/gpus/anomalies", headers=bearer(token))
-    assert r.status_code == 501
-    assert r.json()["details"]["feature"] == "gpus.anomalies"
+    paths = list(client.get("/openapi.json").json()["paths"])
+    assert paths.index("/api/v1/gpus/anomalies") < paths.index("/api/v1/gpus/{gpu_uuid}")
 
 
 def test_time_range_validation():

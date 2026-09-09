@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.deps.params import Page, TimeRange, page, time_range
@@ -36,7 +38,8 @@ async def list_gpus(
 
 # literal segment must be declared before /{gpu_uuid}
 @router.get("/anomalies", response_model=Envelope)
-def anomalies(
+async def anomalies(
+    request: Request,
     cluster_id: str | None = None,
     node_name: str | None = None,
     severity: str | None = None,
@@ -44,8 +47,14 @@ def anomalies(
     source: str | None = None,
     window: TimeRange = Depends(time_range),
     paging: Page = Depends(page),
+    service: GPUService = Depends(get_gpu_service),
 ) -> Envelope:
-    not_implemented("gpus.anomalies")
+    cluster_uid(cluster_id)
+    snapshot = await service.snapshot()
+    filters = {"node_name": node_name, "severity": severity, "reason": reason, "source": source}
+    rows = [row for row in service.anomalies(snapshot) if all(value is None or row.get(key) == value for key, value in filters.items()) and window.start <= datetime.fromisoformat(row["detected_at"]) <= window.end]
+    offset = (paging.page - 1) * paging.limit
+    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"HISTORY_NOT_AVAILABLE"}), sources=["prometheus_rule"])
 
 
 @router.get("/{gpu_uuid}", response_model=Envelope)
