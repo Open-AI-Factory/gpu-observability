@@ -6,6 +6,7 @@ Middleware handles correlation ids only.
 """
 
 from contextlib import AsyncExitStack, asynccontextmanager
+import logging
 import ssl
 
 import httpx
@@ -42,6 +43,8 @@ from app.settings import API_PREFIX
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.AUTH_MODE == "dev" and settings.DEV_JWT_SECRET == "dev-secret-change-me":
+        logging.getLogger(__name__).warning("OBS_JWT_SECRET uses the default development key; set a unique secret before sharing this service")
     async with AsyncExitStack() as stack:
         tsdb_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.PROMETHEUS_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
         loki_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.LOKI_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
