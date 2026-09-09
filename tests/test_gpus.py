@@ -50,8 +50,10 @@ def gpu_api(monkeypatch):
                 {"labels": {"alertname": "UnrelatedAppFailure"}, "activeAt": "2026-09-09T00:40:00Z", "state": "firing"},
             ]}})
         expression = request.url.params.get("query", "")
+        if control.get("fail_dcgm") and "DCGM_FI_" in expression:
+            return httpx.Response(503, json={"error": "unavailable"})
         if "kube_node_status_allocatable" in expression:
-            result = [{"metric": {"node": "node-vm", "resource": "nvidia_com_gpu_pass", "replica": r}, "value": [now, "2"]} for r in ("1", "2")]
+            result = control.get("ksm_rows", [{"metric": {"__name__": "kube_node_status_allocatable", "node": "node-vm", "resource": "nvidia_com_gpu_pass", "replica": r}, "value": [now, "2"]} for r in ("1", "2")])
         elif expression.startswith("label_replace(timestamp({"):
             result = [{"metric": {k: v for k, v in row["metric"].items() if k != "__name__"}, "value": [now, str(now - control.get("sample_age", 0))]} for row in dcgm]
         else:

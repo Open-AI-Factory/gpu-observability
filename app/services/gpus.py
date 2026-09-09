@@ -92,7 +92,11 @@ class GPUService:
             calls = {
                 "dcgm": self.tsdb.query(expression, now),
                 "timestamps": self.tsdb.query(sample_timestamps(names, cluster_labels()), now),
-                "ksm": self.tsdb.query(selector(["kube_node_status_allocatable"], cluster_labels()), now),
+                "ksm": self.tsdb.query(selector([
+                    "kube_node_status_allocatable", "kube_node_status_capacity", "kube_node_info",
+                    "kube_node_status_condition", "kube_node_spec_unschedulable", "node_uname_info",
+                    "kubernetes_build_info", "gpu_operator_build_info", "dcgm_exporter_build_info",
+                ], cluster_labels()), now),
                 "alerts": self.tsdb.alerts(),
             }
             results = await asyncio.gather(*calls.values(), return_exceptions=True)
@@ -164,6 +168,8 @@ class GPUService:
         passthrough = defaultdict(set)
         for sample in snapshot.rows("ksm"):
             labels = sample["metric"]
+            if labels.get("__name__") != "kube_node_status_allocatable":
+                continue
             if labels.get("resource") not in resources or not labels.get("node"):
                 continue
             try:
