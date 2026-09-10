@@ -9,6 +9,9 @@ from app.schemas.errors import ApiError, PLANNED, not_implemented
 from app.repositories.workloads import PRIMARY_TYPES, REASONS, STATES, WorkloadStore, get_workload_store
 from app.schemas.workloads import Run, Workload, WorkloadDetail, run_record, workload_record
 from app.services.gpus import cluster_uid
+from app.repositories.lifecycle import LifecycleStore
+from app.services.lifecycle import jct
+from app.schemas.workloads import LifecycleStatus, StatusHistory, TimelineItem, WorkloadEvent
 
 router = APIRouter(prefix="/workloads", tags=["workloads"])
 
@@ -68,27 +71,48 @@ def runs(workload_id: str, request: Request, paging: Page = Depends(page), store
                     limit=paging.limit, status=quality, reason_codes=reasons, sources=['kubernetes', 'metadata'])
 
 
-@router.get("/{workload_id}/status", response_model=Envelope, openapi_extra=PLANNED)
-def status(workload_id: str, run_id: str | None = None) -> Envelope:
-    not_implemented("workloads.status")
+@router.get("/{workload_id}/status", response_model=Envelope[LifecycleStatus])
+def status(workload_id: str, request: Request, run_id: str | None = None, store: WorkloadStore = Depends(get_workload_store)) -> Envelope:
+    source = LifecycleStore(store, workload_id, run_id, latest=True)
+    row = source.run or source.workload
+    quality, reasons = store.quality()
+    return envelope({'workload_id': workload_id, 'run_id': source.run['run_id'] if source.run else None,
+        'status': row['status'], 'reason': row['reason'], 'observed_at': row['observed_at'], 'jct': jct(row) if source.run else None},
+        request=request, status=quality, reason_codes=sorted(set(reasons) | set(row['data']['reason_codes'])), sources=['kubernetes','metadata'])
 
 
-@router.get("/{workload_id}/status-history", response_model=Envelope, openapi_extra=PLANNED)
-def status_history(workload_id: str, run_id: str | None = None, window: TimeWindow = Depends(time_window), paging: Page = Depends(page)) -> Envelope:
-    not_implemented("workloads.status_history (jct.v1)")
+@router.get("/{workload_id}/status-history", response_model=Envelope[StatusHistory])
+def status_history(workload_id: str, request: Request, run_id: str | None = None, window: TimeWindow = Depends(time_window),
+                   paging: Page = Depends(page), store: WorkloadStore = Depends(get_workload_store)) -> Envelope:
+    source = LifecycleStore(store, workload_id, run_id, window, latest=True)
+    rows, total = source.history(paging)
+    quality, reasons = store.quality()
+    return envelope({'workload_id': workload_id, 'run_id': source.run['run_id'] if source.run else None, 'transitions': rows,
+        'jct': jct(source.run) if source.run else None}, request=request, total=total, page=paging.page, limit=paging.limit,
+        status=quality, reason_codes=reasons, sources=['kubernetes','metadata'])
 
 
-@router.get("/{workload_id}/events", response_model=Envelope, openapi_extra=PLANNED)
+@router.get("/{workload_id}/events", response_model=Envelope[list[WorkloadEvent]])
 def events(
     workload_id: str,
+    request: Request,
     run_id: str | None = None,
     severity: str | None = None,
     reason: str | None = None,
     event_type: str | None = None,
     window: TimeWindow = Depends(time_window),
     paging: CursorPage = Depends(cursor_page),
+    store: WorkloadStore = Depends(get_workload_store),
 ) -> Envelope:
-    not_implemented("workloads.events (Loki)")
+    if severity not in {None, 'warning', 'info'} or event_type not in {None, 'Warning', 'Normal'}:
+        raise ApiError(400, 'INVALID_PARAMETER', 'Kubernetes events support warning/info severity and Warning/Normal type')
+    source = LifecycleStore(store, workload_id, run_id)
+    rows, next_cursor = source.page(request, window, paging, ['event'], {'severity': severity, 'reason': reason, 'event_type': event_type})
+    quality, reasons = store.quality(('pods','namespaces','events'))
+    data = [{**row['payload'], **{key: row[key] for key in ('event_id','source_timestamp','observed_at')},
+             'reason_codes': ['LATE_ARRIVAL'] if (row['observed_at']-row['source_timestamp']).total_seconds()>30 else []} for row in rows]
+    return envelope(data, request=request, next_cursor=next_cursor, limit=paging.limit, status=quality,
+                    reason_codes=reasons, sources=['kubernetes','metadata'])
 
 
 @router.get("/{workload_id}/gpu-usage", response_model=Envelope, openapi_extra=PLANNED)
@@ -96,15 +120,24 @@ def gpu_usage(workload_id: str, run_id: str | None = None, standard_name: list[Q
     not_implemented("workloads.gpu_usage (allocation ledger join)")
 
 
-@router.get("/{workload_id}/timeline", response_model=Envelope, openapi_extra=PLANNED)
+@router.get("/{workload_id}/timeline", response_model=Envelope[list[TimelineItem]])
 def timeline(
     workload_id: str,
+    request: Request,
     run_id: str | None = None,
     signals: list[Literal["status", "allocation", "event", "session", "anomaly"]] = Query(["status", "allocation", "event", "session", "anomaly"], max_length=64),
     window: TimeWindow = Depends(time_window),
     paging: CursorPage = Depends(cursor_page),
+    store: WorkloadStore = Depends(get_workload_store),
 ) -> Envelope:
-    not_implemented("workloads.timeline")
+    source = LifecycleStore(store, workload_id, run_id)
+    rows, next_cursor = source.page(request, window, paging, signals)
+    quality, reasons = store.quality(('pods','namespaces','events') if 'event' in signals else ('pods','namespaces'))
+    reasons += [signal.upper()+'_NOT_INSTRUMENTED' for signal in sorted(set(signals) & {'session','anomaly'})]
+    if 'allocation' in signals:
+        reasons.append('ALLOCATION_COVERAGE_UNVERIFIED')
+    return envelope(rows, request=request, next_cursor=next_cursor, limit=paging.limit, status=quality,
+                    reason_codes=sorted(set(reasons)), sources=['kubernetes','metadata'])
 
 
 @router.get("/{workload_id}/checkpoint-events", response_model=Envelope, openapi_extra=PLANNED)

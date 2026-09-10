@@ -55,6 +55,8 @@ class Run(BaseModel):
     source: str = 'kubernetes'
     reason_codes: list[str]
     workload_path: str
+    lifecycle_rule_version: str | None = None
+    jct: 'JCT'
 
 
 class Workload(BaseModel):
@@ -107,12 +109,14 @@ class Allocation(BaseModel):
 
 
 def run_record(row):
+    from app.services.lifecycle import jct
     return {**{key: row[key] for key in ('run_id', 'workload_id', 'cluster_uid', 'namespace_uid', 'identity_source', 'status', 'reason',
         'submitted_at', 'first_scheduled_at', 'first_running_at', 'completed_at', 'retry_count', 'observed_at')},
         **{key: row['data'][key] for key in ('owner', 'generation_uid', 'owner_chain', 'pods', 'reason_codes')},
         'identity_status': 'EXACT' if row['identity_source'] == 'issued' else 'DERIVED',
         'requested_run_id': row.get('requested_run_id'),
-        'source': 'kubernetes', 'workload_path': '/api/v1/workloads/' + row['workload_id']}
+        'source': 'kubernetes', 'workload_path': '/api/v1/workloads/' + row['workload_id'],
+        'lifecycle_rule_version': row['data'].get('lifecycle_rule_version'), 'jct': jct(row)}
 
 
 def workload_record(row, allocations=()):
@@ -129,3 +133,78 @@ def workload_record(row, allocations=()):
         result['field_quality']['gpu_count'] = {'availability': 'degraded', 'missing_reason': None}
         result['reason_codes'] = sorted(set(result['reason_codes']) | {'ALLOCATION_COVERAGE_UNVERIFIED'})
     return result
+
+
+class JCT(BaseModel):
+    formula_version: str = 'jct.v1'
+    submitted_at: datetime
+    first_scheduled_at: datetime | None
+    first_running_at: datetime | None
+    completed_at: datetime | None
+    retry_count: int
+    retry_count_source: str
+    jct_seconds: float | None
+    wait_seconds: float | None
+    init_seconds: float | None
+    run_seconds: float | None
+    reason_codes: list[str]
+
+
+class LifecycleStatus(BaseModel):
+    workload_id: str
+    run_id: str | None
+    status: str | None
+    reason: str | None
+    observed_at: datetime
+    rule_version: str = 'lifecycle.v1'
+    jct: JCT | None
+
+
+class Transition(BaseModel):
+    event_id: str
+    run_id: str
+    status: str
+    previous_status: str | None
+    reason: str | None
+    severity: str
+    transition_at: datetime
+    observed_at: datetime
+    source: str
+    source_uid: str
+    resource_version: str
+    quality: dict
+
+
+class StatusHistory(BaseModel):
+    workload_id: str
+    run_id: str | None
+    transitions: list[Transition]
+    jct: JCT | None
+
+
+class WorkloadEvent(BaseModel):
+    event_id: str
+    event_type: str
+    reason: str
+    severity: str
+    message: str
+    involved: dict
+    related: dict | None
+    count: int
+    first_seen: datetime | None
+    last_seen: datetime | None
+    source_timestamp: datetime
+    observed_at: datetime
+    source_uid: str
+    source: str = 'kubernetes'
+    reason_codes: list[str]
+
+
+class TimelineItem(BaseModel):
+    kind: str
+    event_id: str
+    source_timestamp: datetime
+    observed_at: datetime
+    ingested_at: datetime
+    payload: dict
+    evidence_ref: str

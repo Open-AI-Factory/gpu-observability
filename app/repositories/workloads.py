@@ -3,7 +3,7 @@
 import json
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid5
 
 from fastapi import Depends, Request
@@ -13,6 +13,7 @@ from app import settings
 from app.deps.tenant import Access, get_access
 from app.schemas.errors import ApiError
 from app.services.gpus import cluster_uid
+from app.services.lifecycle import infer
 
 # Persisted identity namespace: never change after the first issued projection.
 NS_GPUORC = UUID('3fa35d30-438f-5e1b-9393-1cc8b58c2344')
@@ -97,22 +98,6 @@ def identity(row, objects):
     return wid, identity_source, run_id, run_source, chain
 
 
-def current_state(owner, pods):
-    conditions = owner['data'].get('status', {}).get('conditions', [])
-    if any(c.get('status') == 'True' and c.get('type') in {'Complete', 'Succeeded'} for c in conditions):
-        return 'Completed'
-    if any(c.get('status') == 'True' and c.get('type') == 'Failed' for c in conditions):
-        return 'Failed'
-    phases = {p['data'].get('status', {}).get('phase') for p in pods if not p['deleted_at']}
-    if 'Running' in phases:
-        return 'Running'
-    if phases == {'Succeeded'} and owner['kind'] in FINITE | {'Pod'}:
-        return 'Completed'
-    if phases == {'Failed'} and owner['kind'] == 'Pod':
-        return 'Failed'
-    return 'Pending' if phases or owner['kind'] in FINITE else None
-
-
 def project_workloads(connection, cluster, namespaces, observed):
     if namespaces == []:
         return
@@ -164,6 +149,15 @@ def project_workloads(connection, cluster, namespaces, observed):
                     run['pods'][candidate['uid']] = candidate
         except ValueError as exc:
             findings.append({'uid': candidate['uid'], 'namespace_uid': candidate['namespace_uid'], 'code': str(exc)})
+    previous_runs = {r['run_id']: dict(r) for r in connection.execute(text(
+        'SELECT * FROM workload_runs WHERE cluster_uid=:cluster' + scope), params).mappings()}
+    event_rows = connection.execute(text('''SELECT DISTINCT ON (involved_uid,reason) * FROM workload_events
+        WHERE cluster_uid=:cluster AND source_timestamp>=:since''' + scope +
+        ' ORDER BY involved_uid,reason,source_timestamp DESC,sequence DESC LIMIT 20001'),
+        {**params, 'since': observed - timedelta(seconds=120)}).mappings().all()
+    if len(event_rows) > 20000:
+        raise ValueError('lifecycle event limit')
+    decisions = {}
     workloads, runs, relations = [], [], {}
     for wid, group in groups.items():
         top, label = group['top'], group['top']['data']['metadata'].get('labels', {})
@@ -174,7 +168,10 @@ def project_workloads(connection, cluster, namespaces, observed):
             pods = list(run['pods'].values())
             generation = run['generation']
             submitted = generation['source_timestamp'] or top['source_timestamp']
-            state = current_state(run['top'], pods)
+            execution_owner = generation
+            decision = infer(execution_owner, pods, event_rows, observed)
+            decisions[rid] = decision
+            state = decision['status']
             summaries = []
             for pod in sorted(pods, key=lambda p: p['uid']):
                 data = pod['data']
@@ -255,6 +252,8 @@ def project_workloads(connection, cluster, namespaces, observed):
     connection.execute(text('''UPDATE workload_runs SET data=data || '{"identity_excluded_reason":"NOT_A_RUN_GENERATION"}'::jsonb
         WHERE cluster_uid=:cluster AND identity_source='revision_uid' AND jsonb_array_length(data->'pods')=0
             AND data->'owner'->>'kind' NOT IN ('Deployment','StatefulSet','DaemonSet','InferenceService','Service','ReplicaSet','Revision','ControllerRevision')''' + scope), params)
+    from app.repositories.lifecycle import persist_lifecycle
+    persist_lifecycle(connection, cluster, decisions, previous_runs, observed)
     connection.execute(text("UPDATE metadata_consistency_findings SET closed_at=:now WHERE cluster_uid=:cluster AND details->>'component'='identity'" + scope), {**params, 'now': observed})
     for finding in findings:
         connection.execute(text('''INSERT INTO metadata_consistency_findings(finding_id,cluster_uid,namespace_uid,source_uid,code,observed_at,details)
@@ -356,15 +355,15 @@ class WorkloadStore:
             raise ApiError(429, 'SERIES_LIMIT_EXCEEDED', 'allocation interval limit exceeded')
         return [dict(row) for row in rows]
 
-    def quality(self):
+    def quality(self, sources=('pods', 'namespaces')):
         with self.database.transaction() as connection:
-            rows = connection.execute(text("SELECT available,synced,observed_at,gap_since FROM source_checkpoints WHERE cluster_uid=:cluster AND source IN ('pods','namespaces')"), {'cluster': cluster_uid()}).mappings().all()
+            rows = connection.execute(text("SELECT available,synced,observed_at,gap_since FROM source_checkpoints WHERE cluster_uid=:cluster AND source=ANY(:sources)"), {'cluster': cluster_uid(), 'sources': list(sources)}).mappings().all()
             clause = '' if self.access.admin else ' AND namespace_uid=ANY(:namespaces)'
             findings = connection.scalar(text('SELECT EXISTS(SELECT 1 FROM metadata_consistency_findings WHERE cluster_uid=:cluster AND closed_at IS NULL' + clause + ')'),
                 {'cluster': cluster_uid(), 'namespaces': self.access.namespaces})
-        reasons = {'HISTORY_NOT_AVAILABLE', 'STATUS_PHASE_ONLY'}
+        reasons = {'HISTORY_INCOMPLETE'}
         now = datetime.now(timezone.utc)
-        stale = len(rows) != 2 or any(not r['available'] or not r['synced'] or not r['observed_at'] or (now-r['observed_at']).total_seconds() > 120 for r in rows)
+        stale = len(rows) != len(sources) or any(not r['available'] or not r['synced'] or not r['observed_at'] or (now-r['observed_at']).total_seconds() > 120 for r in rows)
         if stale:
             reasons.add('SOURCE_UNAVAILABLE')
         if any(r['gap_since'] for r in rows):

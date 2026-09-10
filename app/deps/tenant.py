@@ -48,6 +48,7 @@ def get_access(request: Request, principal: Principal = Depends(require('obs.rea
         if len(access.grants) > 1000:
             raise ApiError(403, 'TENANT_SCOPE_LIMIT', 'tenant scope exceeds the supported bound')
     request.state.access = access
+    request.state.cursor_principal = (principal.issuer, principal.sub)
     request.state.data_scope = access.describe()
     return access
 

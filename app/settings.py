@@ -44,6 +44,7 @@ TOPOLOGY_MAX_AGE_SECONDS = int(os.getenv("OBS_TOPOLOGY_MAX_AGE_SECONDS", "86400"
 PAGE_LIMIT_DEFAULT = int(os.getenv("OBS_PAGE_LIMIT_DEFAULT", "50"))
 PAGE_LIMIT_MAX = int(os.getenv("OBS_PAGE_LIMIT_MAX", "500"))
 CURSOR_LIMIT_DEFAULT = int(os.getenv("OBS_CURSOR_LIMIT_DEFAULT", "100"))
+CURSOR_SECRET = os.getenv("OBS_CURSOR_SECRET", "")
 
 # --- auth ----------------------------------------------------------------------
 # dev  : this service issues HS256 tokens for OBS_DEV_USERS (prototype only).

@@ -122,7 +122,7 @@ class ResourceStore:
                 values = {"cluster": self.cluster_uid, "source": source, "uid": meta["uid"], "name": meta["name"],
                           "namespace": meta.get("namespace"), "namespace_uid": namespace_uid,
                           "api": obj["apiVersion"], "kind": obj["kind"], "version": meta["resourceVersion"],
-                          "data": json.dumps(obj, allow_nan=False), "stamp": timestamp(meta.get("creationTimestamp")),
+                          "data": json.dumps({**obj, **({'_watch_deleted_at': observed.isoformat()} if deleted else {})}, allow_nan=False), "stamp": timestamp(meta.get("creationTimestamp")),
                           "observed": observed, "deleted": observed if deleted else None}
                 # A new UID under a reused name retires the old object before inserting the new one.
                 if not deleted:
@@ -143,7 +143,7 @@ class ResourceStore:
                     last_relist_at=CASE WHEN :relist THEN :observed ELSE source_checkpoints.last_relist_at END,
                     generation=source_checkpoints.generation+CAST(:relist AS integer)"""),
                 {"cluster": self.cluster_uid, "source": source, "version": version, "observed": observed, "relist": relist})
-            if source not in {'nodes', 'services', 'events', 'customresourcedefinitions'} and (objects or relist):
+            if source not in {'nodes', 'services', 'customresourcedefinitions'} and (objects or relist):
                 from app.repositories.workloads import project_workloads
                 namespaces = connection.execute(text('''SELECT DISTINCT namespace_uid FROM resource_objects
                     WHERE cluster_uid=:cluster AND resource=:source AND namespace_uid IS NOT NULL
