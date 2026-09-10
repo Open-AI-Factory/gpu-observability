@@ -160,7 +160,7 @@ def test_typed_gpu_response_preserves_fields_and_explicit_nulls(gpu_api):
 def test_review_repeated_array_queries(path, params):
     with TestClient(app) as client:
         headers = bearer(login("admin", "admin"))
-        assert client.get("/api/v1" + path, params=params, headers=headers).status_code == (503 if path.startswith('/workloads/') else 501)
+        assert client.get("/api/v1" + path, params=params, headers=headers).status_code == (503 if path.startswith('/workloads/') or path=='/observations' else 501)
 
 
 @pytest.mark.parametrize("path", [

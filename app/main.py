@@ -19,6 +19,7 @@ from app.adapters.tsdb import TSDB
 from app.services.gpus import GPUService
 from app.repositories.database import Database
 from app.repositories.resources import ResourceStore
+from app.services.quality import QualityCache
 
 from app.deps.auth import require
 from app.deps.params import validate_query
@@ -54,6 +55,7 @@ async def lifespan(app: FastAPI):
         stack.callback(app.state.database.close)
         tsdb_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.PROMETHEUS_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
         loki_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.LOKI_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
+        pyroscope_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.PYROSCOPE_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
         kube_client = await KubernetesAPI.configured()
         if kube_client:
             stack.push_async_callback(kube_client.close)
@@ -63,10 +65,13 @@ async def lifespan(app: FastAPI):
         app.state.tsdb = TSDB(tsdb_client)
         app.state.loki = Loki(loki_client)
         app.state.gpus = GPUService(app.state.tsdb, app.state.nodes)
+        app.state.quality = QualityCache(app.state.database, app.state.tsdb, loki_client, pyroscope_client)
+        app.state.quality.start()
         app.state.collector.start()
         try:
             yield
         finally:
+            await app.state.quality.stop()
             await app.state.collector.stop()
 
 

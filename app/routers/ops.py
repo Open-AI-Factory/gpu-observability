@@ -1,8 +1,8 @@
 """Operational endpoints outside /api/v1: liveness and readiness (no auth, cluster-internal)."""
 
-from fastapi import APIRouter
-
-from app import settings
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from app.schemas.errors import ApiError
 
 router = APIRouter(tags=["ops"])
 
@@ -13,17 +13,12 @@ def healthz() -> dict[str, str]:
 
 
 @router.get("/readyz")
-def readyz() -> dict[str, object]:
-    # ponytail: reports configuration only until backend adapters exist.
-    # Upgrade path: probe Prometheus/Loki/Pyroscope/PostgreSQL and return 503 on failure.
-    return {
-        "status": "ok",
-        "auth_mode": settings.AUTH_MODE,
-        "configured": {
-            "prometheus": bool(settings.PROMETHEUS_URL),
-            "loki": bool(settings.LOKI_URL),
-            "pyroscope": bool(settings.PYROSCOPE_URL),
-            "metadata_db": bool(settings.DATABASE_URL),
-            "oidc": bool(settings.OIDC_ISSUER),
-        },
-    }
+def readyz(request: Request):
+    cache = getattr(request.app.state, 'quality', None)
+    try:
+        rows = cache.read()['rows'] if cache else []
+    except ApiError:
+        rows = []
+    required = {'postgresql', 'tsdb', 'loki', 'pyroscope', 'kubernetes'}
+    ready = len([r for r in rows if r['source'] in required and r['availability']=='available']) == len(required)
+    return JSONResponse({'status':'ok' if ready else 'not_ready'}, status_code=200 if ready else 503)

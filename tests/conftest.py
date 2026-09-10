@@ -29,7 +29,7 @@ def database(monkeypatch):
             config.set_main_option("version_table_schema", schema)
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
-            assert connection.scalar(text("SELECT count(*) FROM pg_tables WHERE schemaname=:schema"), {"schema": schema}) == 12
+            assert connection.scalar(text("SELECT count(*) FROM pg_tables WHERE schemaname=:schema"), {"schema": schema}) == 13
         yield db
     finally:
         db.close()

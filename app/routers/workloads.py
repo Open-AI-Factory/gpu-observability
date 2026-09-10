@@ -12,6 +12,9 @@ from app.services.gpus import cluster_uid
 from app.repositories.lifecycle import LifecycleStore
 from app.services.lifecycle import jct
 from app.schemas.workloads import LifecycleStatus, StatusHistory, TimelineItem, WorkloadEvent
+from app.deps.tenant import Access, get_access
+from app.schemas.observations import Observation
+from app.services.observations import Observations
 
 router = APIRouter(prefix="/workloads", tags=["workloads"])
 
@@ -115,9 +118,14 @@ def events(
                     reason_codes=reasons, sources=['kubernetes','metadata'])
 
 
-@router.get("/{workload_id}/gpu-usage", response_model=Envelope, openapi_extra=PLANNED)
-def gpu_usage(workload_id: str, run_id: str | None = None, standard_name: list[QueryItem] | None = Query(None, max_length=64), window: TimeRange = Depends(time_range)) -> Envelope:
-    not_implemented("workloads.gpu_usage (allocation ledger join)")
+@router.get("/{workload_id}/gpu-usage", response_model=Envelope[list[Observation]])
+async def gpu_usage(workload_id: str, request: Request, run_id: str | None = None,
+                    standard_name: list[QueryItem] | None = Query(None, max_length=64),
+                    window: TimeRange = Depends(time_range), access: Access = Depends(get_access)) -> Envelope:
+    rows, reasons, _, total = await Observations(request, access).query('gpu', standard_name, window,
+        workload_id=workload_id, run_id=run_id)
+    return envelope(rows, request=request, status='partial' if reasons else 'available', reason_codes=sorted(reasons),
+                    sources=['metadata','tsdb'], total=total)
 
 
 @router.get("/{workload_id}/timeline", response_model=Envelope[list[TimelineItem]])

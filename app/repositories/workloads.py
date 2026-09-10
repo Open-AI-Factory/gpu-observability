@@ -337,13 +337,21 @@ class WorkloadStore:
             return []
         with self.database.transaction() as connection:
             rows = connection.execute(text('''SELECT a.gpu_uuid,a.partition_id,a.mig_uuid,a.pod_uid,a.container_name,
+                (a.partition_id='' AND a.mig_uuid IS NULL AND a.evidence_ref<>'' AND NOT EXISTS
+                    (SELECT 1 FROM gpu_allocations other WHERE other.cluster_uid=a.cluster_uid AND other.gpu_uuid=a.gpu_uuid
+                        AND other.allocation_id<>a.allocation_id AND other.valid_time && a.valid_time)) AS exclusive_physical,
                 a.namespace_uid,a.source,a.observed_at,a.evidence_ref,r.workload_id,r.run_id,
+                LEAST(upper(a.valid_time * rel.valid_time),p.deleted_at,n.deleted_at,
+                    CASE WHEN upper_inf(a.valid_time) THEN a.observed_at+interval '120 seconds' END) AS attribution_valid_to,
                 lower(a.valid_time * rel.valid_time) AS valid_from,upper(a.valid_time * rel.valid_time) AS valid_to
                 FROM gpu_allocations a JOIN resource_relations rel ON rel.cluster_uid=a.cluster_uid
                     AND rel.child_uid=a.pod_uid AND rel.namespace_uid=a.namespace_uid AND rel.relation_type='run'
                     AND rel.valid_time && a.valid_time
                 JOIN workload_runs r ON r.run_id=rel.parent_uid AND r.cluster_uid=a.cluster_uid AND r.namespace_uid=a.namespace_uid
-                WHERE a.cluster_uid=:cluster AND r.workload_id=ANY(:ids) AND (CAST(:run AS text) IS NULL OR r.run_id=:run)
+                JOIN resource_objects p ON p.cluster_uid=a.cluster_uid AND p.resource='pods' AND p.uid=a.pod_uid AND p.namespace_uid=a.namespace_uid
+                JOIN resource_objects n ON n.cluster_uid=a.cluster_uid AND n.resource='namespaces' AND n.uid=a.namespace_uid
+                WHERE a.cluster_uid=:cluster AND r.workload_id=ANY(:ids)
+                    AND (CAST(:run AS text) IS NULL OR r.run_id=:run OR r.data->>'identity_alias_for'=:run)
                     AND (a.run_id IS NULL OR a.run_id=r.run_id) AND (a.workload_id IS NULL OR a.workload_id=r.workload_id)
                     AND (:admin OR EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb))
                         AS g(namespace_uid text,valid_from timestamptz)

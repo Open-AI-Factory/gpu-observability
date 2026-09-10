@@ -10,7 +10,7 @@ client = TestClient(app)
 def test_catalog_mapping_units_and_filters():
     headers = bearer(login("viewer", "viewer"))
     rows = client.get("/api/v1/catalog/metrics", headers=headers).json()["data"]
-    assert len(rows) == 23
+    assert len(rows) == 38
     catalog = {row["standard_name"]: row for row in rows}
     for name, factor, unit in [("gpu_sm_clock_hertz", 1_000_000, "Hz"), ("gpu_framebuffer_used_bytes", 1_048_576, "By"), ("gpu_energy_joules_total", .001, "J"), ("gpu_utilization_ratio", .01, "1"), ("gpu_graphics_engine_active_ratio", 1, "1")]:
         assert catalog[name]["vendor_mappings"][0]["transform"] == factor
