@@ -1,0 +1,38 @@
+import os
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, text
+
+from app.repositories.database import Database
+
+
+@pytest.fixture
+def database(monkeypatch):
+    url = os.getenv("OBS_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("OBS_TEST_DATABASE_URL is required for PostgreSQL integration tests")
+    # Each test owns one fresh schema. Production tables are never truncated or downgraded.
+    schema = "test_" + uuid4().hex
+    admin = create_engine(url, hide_parameters=True)
+    with admin.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    db = Database("")
+    db.engine = create_engine(url, hide_parameters=True, connect_args={"options": f"-c search_path={schema},public"})
+    monkeypatch.setenv("OBS_DATABASE_URL", url)
+    try:
+        with db.engine.begin() as connection:
+            assert connection.scalar(text("SELECT current_schema()")) == schema
+            config = Config("alembic.ini")
+            config.set_main_option("version_table_schema", schema)
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+            assert connection.scalar(text("SELECT count(*) FROM pg_tables WHERE schemaname=:schema"), {"schema": schema}) == 12
+        yield db
+    finally:
+        db.close()
+        with admin.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()

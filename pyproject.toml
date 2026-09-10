@@ -11,6 +11,9 @@ dependencies = [
     "joserfc>=1.0",
     "httpx>=0.27",
     "python-multipart>=0.0.9",
+    "sqlalchemy>=2.0,<3",
+    "psycopg[binary]>=3.3,<4",
+    "alembic>=1.19,<2",
 ]
 
 [project.optional-dependencies]
@@ -23,3 +26,6 @@ testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 app = ["data/*.json"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]

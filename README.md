@@ -38,6 +38,10 @@ OIDC Swagger용 public client(`OBS_OIDC_SWAGGER_CLIENT_ID`)에는 PKCE와 `/docs
 
 ## 테스트
 
+PostgreSQL 16 스키마는 Alembic으로 관리합니다. migration 계정의 `OBS_DATABASE_URL`을 셸에 주입한 뒤 `python -m alembic upgrade head`를 실행합니다. 앱의 `.env`에는 DML 권한만 가진 계정 URL(`postgresql+psycopg://...`)을 둡니다. API 기동은 migration을 실행하지 않습니다. 다른 환경으로 이전할 때는 같은 revision을 적용하거나 `pg_dump -Fc`·`pg_restore`로 데이터와 스키마를 복원하고 계정 권한을 별도로 설정합니다.
+
+DB 통합 검사는 `OBS_TEST_DATABASE_URL`에 테스트 PostgreSQL 소유자 URL을 주면 실행됩니다. 검사마다 `test_<uuid>` schema를 생성·제거하며 기존 테이블을 비우지 않습니다. URL이 없으면 DB 검사만 skip됩니다.
+
 ```bash
 pytest
 ```
