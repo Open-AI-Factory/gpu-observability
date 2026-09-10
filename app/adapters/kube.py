@@ -41,6 +41,7 @@ RESOURCES = (
     Resource("nodes", "/api/v1/nodes", "Node", "v1"),
     Resource("pods", "/api/v1/pods", "Pod", "v1"),
     Resource("jobs", "/apis/batch/v1/jobs", "Job", "batch/v1"),
+    Resource("cronjobs", "/apis/batch/v1/cronjobs", "CronJob", "batch/v1"),
     *(Resource(plural, "/apis/apps/v1/" + plural, kind, "apps/v1") for plural, kind in (
         ("deployments", "Deployment"), ("replicasets", "ReplicaSet"), ("statefulsets", "StatefulSet"),
         ("daemonsets", "DaemonSet"), ("controllerrevisions", "ControllerRevision"))),
@@ -53,9 +54,10 @@ CRD_ALLOWLIST = {
     "rayjobs.ray.io", "rayclusters.ray.io", "jobs.batch.volcano.sh", "podgroups.scheduling.volcano.sh",
     "trials.kubeflow.org", "inferenceservices.serving.kserve.io", "services.serving.knative.dev",
     "revisions.serving.knative.dev", "notebooks.kubeflow.org", "virtualmachines.kubevirt.io", "virtualmachineinstances.kubevirt.io",
+    "configurations.serving.knative.dev",
 }
 LABELS = {"gpuorc.io/workload-id", "gpuorc.io/run-id", "gpuorc.io/slo-class", "gpuorc.io/primary-type",
-          "gpuorc.io/platform-type", "gpuorc.io/collect-mode", "app.kubernetes.io/name", "app.kubernetes.io/part-of", "app"}
+          "gpuorc.io/platform-type", "gpuorc.io/collect-mode", "app.kubernetes.io/name", "app.kubernetes.io/part-of", "app", "controller-revision-hash"}
 
 
 def pick(value, keys):

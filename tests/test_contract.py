@@ -172,7 +172,8 @@ def test_review_as_of_query_rejects_invalid_or_naive_time(path):
         headers = bearer(login("admin", "admin"))
         for value in ("not-a-time", "2026-09-09T00:00:00", "1788912000"):
             assert client.get("/api/v1" + path, params={"as_of": value}, headers=headers).status_code == 400
-        assert client.get("/api/v1" + path, params={"as_of": "2026-09-09T09:00:00+09:00"}, headers=headers).status_code == 501
+        expected = 503 if path == '/workloads/w' else 501
+        assert client.get("/api/v1" + path, params={"as_of": "2026-09-09T09:00:00+09:00"}, headers=headers).status_code == expected
 
 
 def test_review_gpu_id_filter_is_bounded_and_combines_with_existing_filters(gpu_api):
@@ -195,7 +196,7 @@ def test_review_query_arrays_reject_csv_and_publish_serialization():
         for path in ("/observations?dimensions=node_name,gpu_uuid", "/workloads?workload_id=w1,w2", "/gpus?include=metrics,metrics"):
             assert client.get("/api/v1" + path, headers=headers).status_code == 400
         response = client.get("/api/v1/workloads", params=[("workload_id", "w1"), ("workload_id", "w2")], headers=headers)
-        assert response.status_code == 501
+        assert response.status_code == 503 and response.json()['code'] == 'BACKEND_UNAVAILABLE'
         schema = client.get("/openapi.json").json()
     for path, name in (("/gpus", "include"), ("/gpus", "gpu_uuid"), ("/workloads", "workload_id"), ("/observations", "dimensions")):
         parameter = next(p for p in schema["paths"]["/api/v1" + path]["get"]["parameters"] if p["name"] == name)

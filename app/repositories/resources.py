@@ -143,6 +143,14 @@ class ResourceStore:
                     last_relist_at=CASE WHEN :relist THEN :observed ELSE source_checkpoints.last_relist_at END,
                     generation=source_checkpoints.generation+CAST(:relist AS integer)"""),
                 {"cluster": self.cluster_uid, "source": source, "version": version, "observed": observed, "relist": relist})
+            if source not in {'nodes', 'services', 'events', 'customresourcedefinitions'} and (objects or relist):
+                from app.repositories.workloads import project_workloads
+                namespaces = connection.execute(text('''SELECT DISTINCT namespace_uid FROM resource_objects
+                    WHERE cluster_uid=:cluster AND resource=:source AND namespace_uid IS NOT NULL
+                      AND (:relist OR coalesce(namespace,name)=ANY(:names))'''),
+                    {'cluster': self.cluster_uid, 'source': source, 'relist': relist,
+                     'names': sorted({o['metadata'].get('namespace') or o['metadata']['name'] for o in objects})}).scalars().all()
+                project_workloads(connection, self.cluster_uid, namespaces, observed)
 
     def read(self, source: str):
         with self.database.transaction() as connection:

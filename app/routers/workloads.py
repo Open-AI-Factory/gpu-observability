@@ -1,17 +1,21 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.deps.params import CursorPage, Page, QueryItem, TimeRange, TimeWindow, at_time, cursor_page, page, time_range, time_window
-from app.schemas.envelope import Envelope
-from app.schemas.errors import PLANNED, not_implemented
+from app.schemas.envelope import Envelope, envelope
+from app.schemas.errors import ApiError, PLANNED, not_implemented
+from app.repositories.workloads import PRIMARY_TYPES, REASONS, STATES, WorkloadStore, get_workload_store
+from app.schemas.workloads import Run, Workload, WorkloadDetail, run_record, workload_record
+from app.services.gpus import cluster_uid
 
 router = APIRouter(prefix="/workloads", tags=["workloads"])
 
 
-@router.get("", response_model=Envelope, openapi_extra=PLANNED)
+@router.get("", response_model=Envelope[list[Workload]])
 def list_workloads(
+    request: Request,
     cluster_id: str | None = None,
     namespace: str | None = None,
     status: str | None = None,
@@ -20,21 +24,48 @@ def list_workloads(
     platform_type: str | None = None,
     owner_kind: str | None = None,
     workload_id: list[QueryItem] | None = Query(None, max_length=64, description="OR within this filter, AND with other filters; deduplicated before pagination"),
-    sort: str = Query("-submitted_at"),
+    sort: str = Query("-submitted_at", pattern=r"^-?(submitted_at|name)$"),
     window: TimeWindow = Depends(time_window),
     paging: Page = Depends(page),
+    store: WorkloadStore = Depends(get_workload_store),
 ) -> Envelope:
-    not_implemented("workloads.list")
+    for field, value, allowed in (('status', status, STATES), ('reason', reason, REASONS), ('primary_type', primary_type, PRIMARY_TYPES)):
+        if value is not None and value not in allowed:
+            raise ApiError(400, 'INVALID_PARAMETER', 'unsupported filter value', {'field': field})
+    cluster_uid(cluster_id)
+    filters = {'namespace': namespace, 'status': status, 'reason': reason, 'primary_type': primary_type,
+               'platform_type': platform_type, 'kind': owner_kind, 'workload_id': workload_id}
+    rows, total = store.records('workloads', filters=filters, window=window, paging=paging, sort=sort)
+    allocations = store.allocations([row['workload_id'] for row in rows])
+    quality, reasons = store.quality()
+    return envelope([workload_record(row, allocations) for row in rows], request=request, total=total, page=paging.page,
+                    limit=paging.limit, status=quality, reason_codes=reasons, sources=['kubernetes', 'metadata'])
 
 
-@router.get("/{workload_id}", response_model=Envelope, openapi_extra=PLANNED)
-def get_workload(workload_id: str, run_id: str | None = None, as_of: datetime | None = Depends(at_time)) -> Envelope:
-    not_implemented("workloads.get")
+@router.get("/{workload_id}", response_model=Envelope[WorkloadDetail])
+def get_workload(workload_id: str, request: Request, run_id: str | None = None, as_of: datetime | None = Depends(at_time), store: WorkloadStore = Depends(get_workload_store)) -> Envelope:
+    if as_of is not None and as_of > datetime.now(timezone.utc):
+        raise ApiError(400, 'INVALID_TIME_RANGE', 'as_of cannot be in the future')
+    row = store.one('workloads', 'workload_id', workload_id)
+    if as_of is not None and as_of < row['observed_at']:
+        raise ApiError(409, 'SNAPSHOT_NOT_AVAILABLE', 'historical metadata snapshots are not available')
+    selected = run_id or row['latest_run_id']
+    run = store.one('workload_runs', 'run_id', selected) if selected else None
+    if run and run['workload_id'] != workload_id:
+        raise ApiError(404 if store.access.admin else 403, 'RUN_NOT_FOUND' if store.access.admin else 'TENANT_ACCESS_DENIED', 'run is not available in this workload')
+    allocations = store.allocations([workload_id], run['run_id'] if run else None)
+    quality, reasons = store.quality()
+    return envelope({**workload_record(row, allocations), 'run': run_record(run) if run else None, 'allocations': allocations}, request=request,
+                    status=quality, reason_codes=reasons, sources=['kubernetes', 'metadata'])
 
 
-@router.get("/{workload_id}/runs", response_model=Envelope, openapi_extra=PLANNED)
-def runs(workload_id: str, paging: Page = Depends(page)) -> Envelope:
-    not_implemented("workloads.runs")
+@router.get("/{workload_id}/runs", response_model=Envelope[list[Run]])
+def runs(workload_id: str, request: Request, paging: Page = Depends(page), store: WorkloadStore = Depends(get_workload_store)) -> Envelope:
+    store.one('workloads', 'workload_id', workload_id)
+    rows, total = store.records('workload_runs', key='workload_id', value=workload_id, paging=paging)
+    quality, reasons = store.quality()
+    return envelope([run_record(row) for row in rows], request=request, total=total, page=paging.page,
+                    limit=paging.limit, status=quality, reason_codes=reasons, sources=['kubernetes', 'metadata'])
 
 
 @router.get("/{workload_id}/status", response_model=Envelope, openapi_extra=PLANNED)
