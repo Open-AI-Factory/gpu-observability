@@ -14,6 +14,7 @@ dependencies = [
     "sqlalchemy>=2.0,<3",
     "psycopg[binary]>=3.3,<4",
     "alembic>=1.19,<2",
+    "kubernetes-asyncio>=35,<36",
 ]
 
 [project.optional-dependencies]

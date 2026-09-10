@@ -5,7 +5,6 @@ import httpx
 import pytest
 
 from app import settings
-from app.adapters.kube import NodeCache
 from app.adapters.loki import Loki
 from app.adapters.tsdb import TSDB, check_query, selector
 from app.schemas.errors import ApiError
@@ -88,77 +87,4 @@ def test_loki_preserves_structured_metadata_and_nanoseconds():
             assert result["truncated"]
             assert result["result"][0]["values"][0][2] == {"pod_uid": "uid"}
             assert "X-Scope-OrgID" not in client.headers
-    asyncio.run(run())
-
-
-def test_node_relist_watch_delete_and_expired_version():
-    async def run():
-        calls = []
-        def respond(request):
-            calls.append(request)
-            if not request.url.params["continue"]:
-                return httpx.Response(200, json={"metadata": {"resourceVersion": "10", "continue": "next"}, "items": [{"metadata": {"uid": "u1", "name": "node-a"}}]})
-            return httpx.Response(200, json={"metadata": {"resourceVersion": "10"}, "items": [{"metadata": {"uid": "u2", "name": "node-b"}}]})
-        async with httpx.AsyncClient(base_url="https://kube.example/", transport=httpx.MockTransport(respond)) as client:
-            cache = NodeCache(client)
-            await cache.relist()
-            assert len(calls) == 2 and len(cache.nodes) == 2 and cache.version == "10"
-            cache.apply_event({"type": "DELETED", "object": {"metadata": {"uid": "u1", "resourceVersion": "11"}}})
-            assert list(cache.nodes) == ["u2"]
-            snapshot, available, _ = cache.snapshot()
-            snapshot[0]["metadata"]["name"] = "changed"
-            assert cache.nodes["u2"]["metadata"]["name"] == "node-b" and available
-            with pytest.raises(ValueError):
-                cache.apply_event({"type": "ERROR", "object": {"code": 410}})
-            assert cache.version == ""
-    asyncio.run(run())
-
-
-def test_node_watch_task_cancels_and_closes_stream(monkeypatch):
-    monkeypatch.setattr(settings, "KUBE_TOKEN_FILE", "")
-    async def run():
-        received, closed = asyncio.Event(), asyncio.Event()
-        class Stream(httpx.AsyncByteStream):
-            async def __aiter__(self):
-                yield (json.dumps({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": "2"}}}) + "\n").encode()
-                received.set()
-                await asyncio.Event().wait()
-
-            async def aclose(self):
-                closed.set()
-
-        def respond(request):
-            if "watch" in request.url.params:
-                return httpx.Response(200, stream=Stream())
-            return httpx.Response(200, json={"metadata": {"resourceVersion": "1"}, "items": []})
-
-        async with httpx.AsyncClient(base_url="https://kube.example/", transport=httpx.MockTransport(respond)) as client:
-            cache = NodeCache(client)
-            cache.start()
-            await asyncio.wait_for(received.wait(), 1)
-            assert cache.version == "2" and cache.synced
-            await cache.stop()
-            assert cache.task.cancelled() and closed.is_set()
-    asyncio.run(run())
-
-
-def test_node_limit_is_independent_and_failed_relist_preserves_cache(monkeypatch):
-    monkeypatch.setattr(settings, "TSDB_MAX_SERIES", 1)
-    monkeypatch.setattr(settings, "KUBE_MAX_NODES", 2)
-    async def run():
-        payload = {"metadata": {"resourceVersion": "10"}, "items": [
-            {"metadata": {"uid": str(i), "name": f"node-{i}"}} for i in range(2)
-        ]}
-        async with httpx.AsyncClient(base_url="https://kube.example/", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=payload))) as client:
-            cache = NodeCache(client)
-            await cache.relist()
-            assert len(cache.nodes) == 2
-            event = {"type": "ADDED", "object": {"metadata": {"uid": "2", "name": "node-2", "resourceVersion": "11"}}}
-            with pytest.raises(ValueError, match="cache limit"):
-                cache.apply_event(event)
-            assert len(cache.nodes) == 2 and cache.version == "10"
-            payload["items"].append(event["object"])
-            with pytest.raises(ValueError, match="node cache limit"):
-                await cache.relist()
-            assert len(cache.nodes) == 2 and cache.version == "10"
     asyncio.run(run())

@@ -7,18 +7,18 @@ Middleware handles correlation ids only.
 
 from contextlib import AsyncExitStack, asynccontextmanager
 import logging
-import ssl
 
 import httpx
 from fastapi import Depends, FastAPI
 from fastapi.openapi.utils import get_openapi
 
 from app import settings
-from app.adapters.kube import NodeCache
+from app.adapters.kube import KubeCollector, KubernetesAPI
 from app.adapters.loki import Loki
 from app.adapters.tsdb import TSDB
 from app.services.gpus import GPUService
 from app.repositories.database import Database
+from app.repositories.resources import ResourceStore
 
 from app.deps.auth import require
 from app.deps.params import validate_query
@@ -54,19 +54,20 @@ async def lifespan(app: FastAPI):
         stack.callback(app.state.database.close)
         tsdb_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.PROMETHEUS_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
         loki_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.LOKI_URL.rstrip("/") + "/", timeout=settings.BACKEND_TIMEOUT_SECONDS))
-        kube_client = None
-        if settings.KUBE_API_URL:
-            tls = ssl.create_default_context(cafile=settings.KUBE_CA_FILE or None)
-            kube_client = await stack.enter_async_context(httpx.AsyncClient(base_url=settings.KUBE_API_URL.rstrip("/") + "/", verify=tls, timeout=settings.BACKEND_TIMEOUT_SECONDS))
-        app.state.nodes = NodeCache(kube_client)
+        kube_client = await KubernetesAPI.configured()
+        if kube_client:
+            stack.push_async_callback(kube_client.close)
+        store = ResourceStore(app.state.database, settings.CLUSTER_UID, settings.CLUSTER_NAME) if settings.DATABASE_URL else None
+        app.state.collector = KubeCollector(kube_client, store)
+        app.state.nodes = app.state.collector.caches["nodes"]
         app.state.tsdb = TSDB(tsdb_client)
         app.state.loki = Loki(loki_client)
         app.state.gpus = GPUService(app.state.tsdb, app.state.nodes)
-        app.state.nodes.start()
+        app.state.collector.start()
         try:
             yield
         finally:
-            await app.state.nodes.stop()
+            await app.state.collector.stop()
 
 
 app = FastAPI(
