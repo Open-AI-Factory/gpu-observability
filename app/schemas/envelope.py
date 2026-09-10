@@ -36,6 +36,13 @@ class Quality(BaseModel):
     sources: list[str] = Field(default_factory=list)
 
 
+class DataScope(BaseModel):
+    kind: Literal['cluster', 'tenant']
+    cluster_uid: str
+    tenant_ids: list[str] = Field(default_factory=list)
+    namespace_uids: list[str] = Field(default_factory=list)
+
+
 class Meta(BaseModel):
     correlation_id: str
     generated_at: datetime
@@ -43,6 +50,7 @@ class Meta(BaseModel):
     total: int | None = None
     page: int | None = None
     limit: int | None = None
+    scope: DataScope | None = None
 
 
 class Links(BaseModel):
@@ -106,5 +114,6 @@ def envelope(
             total=total,
             page=page,
             limit=limit,
+            scope=getattr(request.state, 'data_scope', None) if request else None,
         ),
     )

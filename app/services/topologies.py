@@ -15,6 +15,8 @@ def topology_graph(service: GPUService, live: Snapshot, measured: TopologySnapsh
     inventory = [gpu for gpu in inventory if gpu["node_name"] is None or gpu["node_name"] in host_names]
     geometry = {gpu.gpu_uuid: gpu for gpu in measured.gpus} if measured else {}
     current = {gpu["gpu_uuid"]: gpu for gpu in inventory if gpu["gpu_uuid"]}
+    if service.tenant_scoped:
+        geometry = {key: value for key, value in geometry.items() if key in current}
     matched = {key for key, gpu in geometry.items() if key in current and gpu.node_name == current[key]["node_name"]}
     reasons = set(live.reasons)
     if measured is None:

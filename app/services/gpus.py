@@ -7,7 +7,7 @@ import math
 import re
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -17,18 +17,10 @@ from app import settings
 from app.adapters.catalog import load_catalog
 from app.adapters.kube import NodeCache
 from app.adapters.tsdb import QueryResult, TSDB, named, sample_timestamps, selector
-from app.deps.auth import get_principal
+from app.deps.tenant import Access, get_access, gpu_grants
 from app.deps.params import TimeRange
-from app.schemas.auth import Principal
 from app.schemas.errors import ApiError
-from app.services.metrics import aggregate, instance_id, normalize
-
-
-def require_gpu_admin(principal: Principal = Depends(get_principal)) -> Principal:
-    # ponytail: M1 must replace this gate with tenant bindings AND GPU ownership joins.
-    if not principal.has("obs.admin"):
-        raise ApiError(403, "TENANT_BINDING_MISSING", "GPU ownership bindings are not available")
-    return principal
+from app.services.metrics import aggregate, instance_id, label_key, normalize, samples
 
 
 def cluster_uid(cluster_id: str | None = None) -> str:
@@ -87,6 +79,8 @@ class Snapshot:
 
 
 class GPUService:
+    tenant_scoped = False
+
     def __init__(self, tsdb: TSDB, nodes: NodeCache):
         self.tsdb, self.nodes = tsdb, nodes
         self.cached: Snapshot | None = None
@@ -277,6 +271,9 @@ class GPUService:
                          "evidence_ref": None})
         return sorted(rows, key=lambda r: (r["detected_at"], r["reason"], r["gpu_uuid"] or ""), reverse=True)
 
+    def filter_samples(self, rows: list[dict], timestamps: list[dict]) -> list[dict]:
+        return rows
+
     async def metrics(self, gpu_uuid: str, window: TimeRange, names: list[str] | None, scope: str | None, include_native: bool) -> tuple[list[dict], set[str]]:
         catalog = nvidia_catalog()
         requested = set(names) if names else {m.standard_name for m in catalog}
@@ -334,7 +331,7 @@ class GPUService:
             else:
                 reasons.update(result.reason_codes)
                 valid.append(result.data["result"])
-        rows = normalize(valid[0], valid[1], selected, gpu["gpu_uuid"], gpu["capability_profile"], entity_scope=scope, instance=child, include_native=include_native, source_available=not isinstance(results[0], Exception))
+        rows = normalize(self.filter_samples(valid[0], valid[1]), valid[1], selected, gpu["gpu_uuid"], gpu["capability_profile"], entity_scope=scope, instance=child, include_native=include_native, source_available=not isinstance(results[0], Exception))
         aggregate(rows, aggregation)
         for row in rows:
             row["step"] = max(window.step or interval, interval)
@@ -349,5 +346,88 @@ class GPUService:
         return rows, reasons
 
 
-def get_gpu_service(request: Request, principal: Principal = Depends(require_gpu_admin)) -> GPUService:
-    return request.app.state.gpus
+class TenantGPUService(GPUService):
+    tenant_scoped = True
+
+    def __init__(self, base: GPUService, grants: dict[str, dict]):
+        self.base, self.grants = base, grants
+        self.tsdb, self.nodes = base.tsdb, base.nodes
+
+    def allows(self, gpu: str, stamp: float) -> bool:
+        grant = self.grants.get(gpu)
+        return bool(grant and math.isfinite(stamp) and grant['valid_from'].timestamp() <= stamp
+                    and (grant['valid_to'] is None or stamp < grant['valid_to'].timestamp()))
+
+    def filter_samples(self, rows: list[dict], timestamps: list[dict]) -> list[dict]:
+        source_times = {}
+        for row in timestamps:
+            for evaluated, value in samples(row):
+                try:
+                    stamp = float(value)
+                    if math.isfinite(stamp) and stamp <= evaluated:
+                        source_times[(label_key(row['metric']), evaluated)] = stamp
+                except (TypeError, ValueError):
+                    continue
+        output = []
+        for row in rows:
+            gpu = row['metric'].get('UUID', row['metric'].get('gpu_uuid'))
+            valid = [point for point in samples(row) if self.allows(gpu, point[0])
+                     and self.allows(gpu, source_times.get((label_key(row['metric']), point[0]), float('nan')))]
+            if valid:
+                output.append({'metric': row['metric'], 'values': valid} if 'values' in row
+                              else {'metric': row['metric'], 'value': valid[0]})
+        return output
+
+    async def snapshot(self) -> Snapshot:
+        if not self.grants:
+            return Snapshot(parts={'dcgm': QueryResult({'result': []})}, reasons={'GPU_OWNERSHIP_UNVERIFIED'}, observed_at=time.time())
+        live = await self.base.snapshot()
+        # A physical grant does not authorize metrics aggregated across MIG tenants.
+        allowed = {row['gpu_uuid'] for row in live.inventory_rows
+                   if row['gpu_uuid'] in self.grants and not row['gpu_instance_ids']}
+        hosts = {row['node_name'] for row in live.inventory_rows if row['gpu_uuid'] in allowed}
+        parts = {}
+        for key, part in live.parts.items():
+            if key == 'alerts':
+                alerts = []
+                for alert in part.data['alerts']:
+                    gpu = alert.get('labels', {}).get('UUID', alert.get('labels', {}).get('gpu_uuid'))
+                    try:
+                        stamp = datetime.fromisoformat(alert.get('activeAt', '').replace('Z', '+00:00'))
+                        if stamp.tzinfo is not None and gpu in allowed and self.allows(gpu, stamp.timestamp()):
+                            alerts.append(alert)
+                    except (TypeError, ValueError):
+                        continue
+                parts[key] = replace(part, data={'alerts': alerts})
+            else:
+                rows = [r for r in part.data['result'] if
+                        (r['metric'].get('UUID', r['metric'].get('gpu_uuid')) in allowed if key != 'ksm' else
+                         r['metric'].get('node', r['metric'].get('nodename')) in hosts and
+                         r['metric'].get('__name__') not in {'kube_node_status_capacity', 'kube_node_status_allocatable'})]
+                if key == 'dcgm':
+                    rows = self.filter_samples(rows, live.rows('timestamps'))
+                parts[key] = replace(part, data={**part.data, 'result': rows})
+        nodes = copy.deepcopy([n for n in live.nodes if n['metadata']['name'] in hosts])
+        for node in nodes:
+            node.setdefault('status', {}).update(capacity={}, allocatable={})
+        scoped = replace(live, parts=parts, nodes=nodes, inventory_rows=[], reasons=set(live.reasons))
+        scoped.inventory_rows, scoped.reasons = self._build_inventory(scoped)
+        return scoped
+
+    def resolve(self, snapshot: Snapshot, gpu_uuid: str) -> tuple[dict, str | None]:
+        if gpu_uuid not in {row['gpu_uuid'] for row in snapshot.inventory_rows}:
+            raise ApiError(403, 'TENANT_ACCESS_DENIED', 'resource is outside the verified tenant scope')
+        return super().resolve(snapshot, gpu_uuid)
+
+    async def metrics(self, gpu_uuid, window, names, scope, include_native):
+        lookback = 0
+        if window.aggregation and window.aggregation.value == 'rate':
+            lookback = max(4 * max(m.source_collect_interval['M1'] for m in nvidia_catalog()), window.step or 0)
+        if not self.allows(gpu_uuid, window.start.timestamp() - lookback) or not self.allows(gpu_uuid, window.end.timestamp()):
+            raise ApiError(403, 'TENANT_ACCESS_DENIED', 'time range is outside the verified tenant scope')
+        return await super().metrics(gpu_uuid, window, names, scope, include_native)
+
+
+def get_gpu_service(request: Request, access: Access = Depends(get_access)) -> GPUService:
+    base = request.app.state.gpus
+    return base if access.admin else TenantGPUService(base, gpu_grants(request, access))
