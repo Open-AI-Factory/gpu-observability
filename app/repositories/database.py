@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.errors import ApiError
+from app import settings
 
 
 class Database:
@@ -13,7 +14,7 @@ class Database:
         if url and not url.startswith("postgresql+psycopg://"):
             raise ValueError("OBS_DATABASE_URL must use postgresql+psycopg")
         self.engine = create_engine(
-            url, pool_size=5, max_overflow=0, pool_timeout=5, pool_pre_ping=True,
+            url, pool_size=settings.DB_POOL_SIZE, max_overflow=0, pool_timeout=settings.DB_POOL_TIMEOUT_SECONDS, pool_pre_ping=True,
             hide_parameters=True, connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000 -c lock_timeout=2000"},
         ) if url else None
 

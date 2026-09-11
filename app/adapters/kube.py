@@ -303,6 +303,8 @@ class NodeCache(ResourceCache):
 class KubeCollector:
     def __init__(self, api, store):
         self.api, self.store = api, store
+        if store:
+            store.require_leader = True
         self.caches = {resource.name: ResourceCache(api, resource, store) for resource in RESOURCES}
         self.caches["nodes"] = NodeCache(api, store)
         self.task = None
@@ -346,6 +348,7 @@ class KubeCollector:
                     await asyncio.sleep(5)
                     if self.store:
                         await db_call(self.store.acquire)
+                        await db_call(self.store.retry_projections)
                     await self._custom_resources()
             except asyncio.CancelledError:
                 raise

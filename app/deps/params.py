@@ -58,6 +58,13 @@ def time_window(
     return TimeWindow(start, end)
 
 
+def optional_time_window(
+    start: datetime | None = Query(None, description='Latest run submission filter; omit both bounds for no time filter'),
+    end: datetime | None = Query(None, description='Latest run submission filter; one omitted bound uses the common time-window default'),
+) -> TimeWindow | None:
+    return None if start is None and end is None else time_window(start, end)
+
+
 def time_range(
     window: TimeWindow = Depends(time_window),
     step: int | None = Query(None, ge=1, description="seconds; clamped to the source collect interval"),

@@ -9,6 +9,11 @@ from sqlalchemy import create_engine, text
 from app.repositories.database import Database
 
 
+def pytest_sessionstart(session):
+    if os.getenv('CI', '').lower() in {'1','true'} and not os.getenv('OBS_TEST_DATABASE_URL'):
+        raise pytest.UsageError('CI requires OBS_TEST_DATABASE_URL; PostgreSQL checks must not be skipped')
+
+
 @pytest.fixture
 def database(monkeypatch):
     url = os.getenv("OBS_TEST_DATABASE_URL")

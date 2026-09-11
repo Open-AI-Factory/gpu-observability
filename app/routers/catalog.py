@@ -9,8 +9,9 @@ from app import settings
 from app.adapters.catalog import Metric, load_catalog
 
 from app.schemas.envelope import QUALITY_STATUS, Envelope, envelope
-from app.schemas.errors import ApiError, HTTP_CODES
+from app.schemas.errors import ApiError
 from app.schemas.resources import CapabilityCatalog
+from app.schemas.catalog import ERROR_CODES, REASON_CODES, IDENTITY_SOURCE, WORKLOAD_STATUS, WORKLOAD_REASON
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -28,9 +29,6 @@ MISSING_REASON = (
 )
 AVAILABILITY = ("available", "degraded", "absent")
 IDENTITY_STATUS = ("EXACT", "DERIVED", "IDENTITY_AMBIGUOUS", "RELATION_MISSING", "SIGNAL_MISSING", "NOT_APPLICABLE", "UNSUPPORTED")
-IDENTITY_SOURCE = ("issued", "derived_owner_name", "derived_pod_name", "fallback_pod_uid", "fallback_owner_uid", "dcgm_uuid", "kubernetes_uid", "ksm_node_name", "absent")
-WORKLOAD_STATUS = ("Pending", "Scheduled", "Initializing", "Running", "Profiling", "ResourceWait", "Completed", "Failed", "Stopped", "Evicted")
-WORKLOAD_REASON = ("ImagePullBackOff", "CrashLoopBackOff", "GPUUnavailable", "InsufficientGPU", "OOMKilled", "CUDAError", "NCCLError", "XIDError", "Preempted", "NodeNotReady", "UserStopped")
 
 
 def cached_catalog(data: object, request: Request, response: Response):
@@ -55,8 +53,8 @@ def reason_codes(request: Request, response: Response):
             "quality_status": QUALITY_STATUS,
             "workload_status": WORKLOAD_STATUS,
             "workload_reason": WORKLOAD_REASON,
-            "error_codes": sorted(set(HTTP_CODES.values()) | {"INVALID_TIME_RANGE", "UNKNOWN_STANDARD_NAME", "INVALID_TOKEN", "INVALID_CREDENTIALS", "INVALID_SCOPE", "INSUFFICIENT_SCOPE", "TENANT_BINDING_MISSING", "CLUSTER_NOT_FOUND", "GPU_NOT_FOUND", "NODE_NOT_FOUND", "SERIES_LIMIT_EXCEEDED", "TOPOLOGY_NOT_FOUND"}),
-            "reason_codes": ["STEP_CLAMPED", "UPSTREAM_WARNING", "SOURCE_UNAVAILABLE", "STALE_SAMPLE", "NO_SAMPLES", "INVALID_SAMPLE", "DUPLICATE_SAMPLE_CONFLICT", "SOURCE_TIMESTAMP_MISSING", "HISTORY_NOT_AVAILABLE", "NOT_INSTRUMENTED", "TOPOLOGY_NOT_INSTRUMENTED", "TOPOLOGY_INVENTORY_MISMATCH", "TOPOLOGY_PARTIAL_COVERAGE", "TOPOLOGY_STALE"],
+            "error_codes": ERROR_CODES,
+            "reason_codes": REASON_CODES,
         },
         request=request,
         response=response,

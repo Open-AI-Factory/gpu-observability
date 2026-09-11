@@ -1,10 +1,10 @@
 """Evidence-based lifecycle reduction. Missing timestamps remain unknown."""
 
 from datetime import datetime, timezone
+from app.schemas.catalog import WORKLOAD_REASON
 
 TERMINAL = {'Completed', 'Failed', 'Stopped', 'Evicted'}
-REASONS = {'ImagePullBackOff', 'CrashLoopBackOff', 'GPUUnavailable', 'InsufficientGPU', 'OOMKilled',
-           'CUDAError', 'NCCLError', 'XIDError', 'Preempted', 'NodeNotReady', 'UserStopped', 'QuotaInsufficientCPU'}
+REASONS = frozenset(WORKLOAD_REASON)
 
 
 def stamp(value):
@@ -22,7 +22,7 @@ def earliest(values):
 def infer(owner, pods, events, observed):
     status = owner['data'].get('status', {})
     conditions = [c for c in status.get('conditions', []) if c.get('status') == 'True']
-    active = [p for p in pods if not p['deleted_at']]
+    active = [p for p in pods if not p['deleted_at'] and p['data'].get('status', {}).get('phase') not in {'Succeeded', 'Failed'}]
     conditions_by_pod = [(p, c) for p in pods for c in p['data'].get('status', {}).get('conditions', []) if c.get('status') == 'True']
     containers = [(p, c) for p in pods for c in p['data'].get('status', {}).get('containerStatuses', [])]
     reason = next((state.get('reason') for _, c in containers for state in c.get('state', {}).values() if state.get('reason') in REASONS), None)
@@ -53,13 +53,7 @@ def infer(owner, pods, events, observed):
         reason = terminal.get('reason') if terminal.get('reason') in REASONS else reason
     elif owner['kind'] == 'Pod' and status.get('phase') in {'Succeeded', 'Failed'}:
         state = 'Completed' if status['phase'] == 'Succeeded' else 'Failed'
-    if state is None:
-        evicted = next((p for p in active if p['data'].get('status', {}).get('reason') in {'Evicted', 'Preempted', 'NodeNotReady'}
-                        and p['data'].get('status', {}).get('phase') == 'Failed'), None)
-        if evicted and not any(p['data'].get('status', {}).get('phase') == 'Running' for p in active):
-            state, evidence = 'Evicted', evicted
-            reason = evicted['data']['status']['reason'] if evicted['data']['status']['reason'] in REASONS else None
-    elif state == 'Failed' and status.get('reason') in {'Evicted', 'Preempted', 'NodeNotReady'}:
+    if state == 'Failed' and owner['kind'] == 'Pod' and status.get('reason') in {'Evicted', 'Preempted', 'NodeNotReady'}:
         state = 'Evicted'
         reason = status['reason'] if status['reason'] in REASONS else None
     if state in {'Completed', 'Failed'}:
@@ -74,9 +68,14 @@ def infer(owner, pods, events, observed):
         source_time = stamp(owner['data']['metadata'].get('deletionTimestamp') or owner['data'].get('_watch_deleted_at'))
         flags.add('DELETION_ACTOR_UNKNOWN')
     if state is None:
-        mains = [(p, c) for p, c in containers if not p['deleted_at'] and c.get('state', {}).get('running')]
-        ready = [(p, c) for p, c in conditions_by_pod if not p['deleted_at'] and c.get('type') == 'Ready']
-        waiting_now = any(c.get('state', {}).get('waiting') for p, c in containers if not p['deleted_at'])
+        current = {p['uid'] for p in active}
+        reason = next((s.get('reason') for p, c in containers if p['uid'] in current
+                       for s in c.get('state', {}).values() if s.get('reason') in REASONS), None)
+        mains = [(p, c) for p, c in containers if p['uid'] in current and c.get('state', {}).get('running')]
+        ready = [(p, c) for p, c in conditions_by_pod if p['uid'] in current and c.get('type') == 'Ready']
+        waiting_now = any(c.get('state', {}).get('waiting') for p, c in containers if p['uid'] in current)
+        scheduled_now = earliest(stamp(c.get('lastTransitionTime')) for p, c in conditions_by_pod
+                                 if p['uid'] in current and c.get('type') == 'PodScheduled')
         if mains or ready or 'Running' in phases and not waiting_now:
             state = 'Running'
             if mains:
@@ -90,16 +89,25 @@ def infer(owner, pods, events, observed):
                 flags.add('STATUS_PHASE_FALLBACK')
         elif active and all(p['data'].get('status', {}).get('phase') == 'Succeeded' for p in active) and owner['kind'] == 'Pod':
             state = 'Completed'
-        elif any(p['data'].get('spec', {}).get('nodeName') for p in active) or scheduled:
+        elif any(p['data'].get('spec', {}).get('nodeName') for p in active) or scheduled_now:
             waiting = [(p, c) for p in active for c in p['data'].get('status', {}).get('initContainerStatuses', [])
                        + p['data'].get('status', {}).get('containerStatuses', []) if c.get('state', {}).get('waiting')]
             state = 'Initializing' if waiting or any(c.get('type') == 'Initialized' and c.get('status') == 'False'
                 for p in active for c in p['data'].get('status', {}).get('conditions', [])) else 'Scheduled'
             evidence = active[0] if active else owner
-            source_time = scheduled if state == 'Scheduled' else None
+            source_time = scheduled_now if state == 'Scheduled' else None
         else:
             state = 'Pending'
             evidence = max(active, key=lambda p: p['observed_at']) if active else owner
+            failed = [p for p in pods if p['data'].get('status', {}).get('phase') == 'Failed']
+            if not active and failed:
+                evidence = max(failed, key=lambda p: p['observed_at'])
+                failure = evidence['data']['status']
+                reason = failure.get('reason') if failure.get('reason') in REASONS else next((s.get('reason')
+                    for c in failure.get('containerStatuses', []) for s in c.get('state', {}).values() if s.get('reason') in REASONS), None)
+                source_time = max((t for c in failure.get('containerStatuses', [])
+                    if (t:=stamp(c.get('state', {}).get('terminated', {}).get('finishedAt')))), default=None)
+                flags.add('RETRY_PENDING')
             fresh_events = sorted([e for e in events if e['involved_uid'] in {p['uid'] for p in active} | {owner['uid']}
                             and 0 <= (observed-e['source_timestamp']).total_seconds() <= 120], key=lambda e: e['source_timestamp'])
             wait = next((e for e in reversed(fresh_events) if e['reason'] == 'FailedScheduling'

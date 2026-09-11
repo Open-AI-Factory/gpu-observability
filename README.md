@@ -22,6 +22,8 @@ python -m app --reload --env-file .env
 
 기본 포트는 `9001`입니다. `python -m app --port 9002` 또는 셸의 `UVICORN_PORT`로 변경할 수 있습니다. Uvicorn을 직접 실행할 때는 `uvicorn app.main:app --port 9001 --reload --env-file .env`를 사용합니다. `UVICORN_PORT`는 `.env`의 앱 설정이 아닌 셸 환경변수입니다.
 
+`.env` 변경은 `--reload`만으로 반영되지 않습니다. 실행 터미널에서 `Ctrl+C`로 부모와 worker를 정상 종료한 뒤 같은 명령으로 다시 시작합니다. Windows에서 강제 종료가 필요하면 해당 서비스의 부모·자식 프로세스 관계를 먼저 확인합니다. 포트에 표시된 PID만 종료하면 상속된 소켓을 보유한 `spawn_main` worker가 남을 수 있습니다. 재기동 후 포트 점유 프로세스와 `/readyz`를 확인합니다.
+
 ## 인증
 
 | 모드(`OBS_AUTH_MODE`) | 토큰 발급 | 검증 |
@@ -40,11 +42,43 @@ OIDC Swagger용 public client(`OBS_OIDC_SWAGGER_CLIENT_ID`)에는 PKCE와 `/docs
 
 PostgreSQL 16 스키마는 Alembic으로 관리합니다. migration 계정의 `OBS_DATABASE_URL`을 셸에 주입한 뒤 `python -m alembic upgrade head`를 실행합니다. 앱의 `.env`에는 DML 권한만 가진 계정 URL(`postgresql+psycopg://...`)을 둡니다. API 기동은 migration을 실행하지 않습니다. 다른 환경으로 이전할 때는 같은 revision을 적용하거나 `pg_dump -Fc`·`pg_restore`로 데이터와 스키마를 복원하고 계정 권한을 별도로 설정합니다.
 
-DB 통합 검사는 `OBS_TEST_DATABASE_URL`에 테스트 PostgreSQL 소유자 URL을 주면 실행됩니다. 검사마다 `test_<uuid>` schema를 생성·제거하며 기존 테이블을 비우지 않습니다. URL이 없으면 DB 검사만 skip됩니다.
+DB 통합 검사는 `OBS_TEST_DATABASE_URL`에 테스트 PostgreSQL 소유자 URL을 주면 실행됩니다. 검사마다 `test_<uuid>` schema를 생성·제거하며 기존 테이블을 비우지 않습니다. URL이 없으면 로컬 DB 검사만 skip됩니다. `CI=true` 또는 `CI=1`에서는 URL 누락 시 검사 시작을 실패시켜 DB 검사를 빠뜨리지 않습니다.
 
 ```bash
 pytest
 ```
+
+migration 계정이 `obs_owner`, 앱 계정이 `obs_api`, DB가 `obs_metadata`, schema가 `public`인 배포는 migration 후 소유자 또는 관리자가 다음 권한을 설정합니다. 실제 이름이 다르면 해당 식별자를 바꿉니다. 기본 권한은 **이후 테이블을 생성하는 migration 소유자**에 설정해야 합니다.
+
+```sql
+GRANT CONNECT ON DATABASE obs_metadata TO obs_api;
+GRANT USAGE ON SCHEMA public TO obs_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO obs_api;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO obs_api;
+ALTER DEFAULT PRIVILEGES FOR ROLE obs_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO obs_api;
+ALTER DEFAULT PRIVILEGES FOR ROLE obs_owner IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO obs_api;
+REVOKE INSERT, UPDATE, DELETE ON public.alembic_version FROM obs_api;
+```
+
+## workload·상태·관측 API
+
+PostgreSQL revision `0003`과 Kubernetes 수집을 연결하면 workload 목록·상세·run, 상태 이력·JCT, workload events/timeline, GPU usage, `/observations`, `/data-quality`, `/ai-platforms/capabilities`를 제공합니다. 전체 M1 테이블·profile-session 제어·기관 IF-10 `/events` 구현을 뜻하지 않습니다.
+
+`/workloads`는 시간 인자가 없으면 시간 필터 없이 조회합니다. `start/end`를 지정하면 최신 run 제출 시각으로 필터합니다. 일반 계정은 현재 issuer/subject binding의 namespace UID와 유효시간 안에서 조회하며, binding 시작 전 제출된 workload/run은 공개하지 않습니다. GPU 데이터는 확인된 전용 물리 GPU 할당·Pod UID·namespace UID·유효시간을 함께 검사합니다. MIG 개별 귀속은 후속입니다.
+
+`/observations`의 `filters`는 dimension 이름과 문자열 값의 JSON 동등 조건입니다. 최대 16개·4096자이며 key 간 AND, 반복 `standard_name`은 OR입니다. 원천 시각·결측·추정 품질을 함께 반환합니다. 자식 Pod의 eviction/OOM은 controller 실행의 종결로 처리하지 않고 재시도 이후 Running·owner 최종 condition을 반영합니다.
+
+`OBS_CURSOR_SECRET`은 최소 32자이며 모든 replica가 같은 영속 키를 사용해야 합니다. `python -c "import secrets; print(secrets.token_hex(32))"`로 생성해 `.env` 또는 배포 secret store에 저장합니다. 키가 없으면 **다음 페이지 cursor 발급이 필요한 요청**은 `503 CURSOR_NOT_CONFIGURED`입니다. `OBS_CURSOR_LIMIT_DEFAULT=100`, 최대 limit은 `OBS_PAGE_LIMIT_MAX`입니다. cursor는 7일 유효하며 권한·필터·시간창을 고정합니다. 키 변경은 기존 cursor를 무효화합니다.
+
+## readiness·연결 예산
+
+`/readyz`는 30초마다 갱신하는 원천 상태 cache를 읽습니다. 콜드 cache, 필수 원천 실패, 120초 초과 cache는 `503`입니다. `OBS_READY_REQUIRED_SOURCES` 기본은 `postgresql,tsdb,kubernetes,loki,pyroscope`입니다. 예제는 최소 TSDB BFF 역할에 맞춰 `tsdb`를 명시합니다. 정보 제공 API 배포는 `postgresql,tsdb,kubernetes`를 필수로 두고 Loki·Pyroscope가 서비스 계약에 필요하면 추가합니다. 이 설정은 해당 데이터의 제공 범위를 보증하지 않으며, collector를 끈 replica도 공유 PG checkpoint를 검사할 수 있습니다.
+
+PG 연결·schema 성공과 metadata snapshot 상한 초과를 분리합니다. 상한 초과는 `METADATA_LIMIT_EXCEEDED`, capability는 stale로 표시합니다. 필수 원천을 자동 제외하지 않습니다. capability L2 표본 나이는 cache 수집 시각과 대응 target의 scrape interval로 판정합니다.
+
+`OBS_DB_POOL_SIZE=5`(2~100), `OBS_DB_POOL_TIMEOUT_SECONDS=5`(0 초과~60초)이며 overflow는 0입니다. collector leader가 1개 연결을 보유하므로 기본 API 연결은 최대 4개입니다. 나머지 요청은 timeout까지 대기하며, 동시 요청 5개라는 이유만으로 실패하지 않습니다. replica별 pool 합계를 DB 연결 예산에 포함합니다. `ponytail:` collector 전용 pool과 동시 처리 목표는 8단계 p95·연결 대기 측정 후 확정합니다.
 
 ## GPU BFF v0
 
@@ -57,13 +91,13 @@ pytest
 `/clusters/{cluster_id}/topology`는 현재 inventory와 `OBS_TOPOLOGY_SNAPSHOT_PATH`의 실측 JSON을 조합합니다. 입력 형식은 `gpuorc.topology.v1`이며 `cluster_uid/version/captured_at/gpus/edges`를 포함합니다([검증 모델](./app/adapters/topology.py)). API 응답은 `nodes/edges/coverage`입니다. 기본 측정 갱신 기대는 1일(`OBS_TOPOLOGY_MAX_AGE_SECONDS`)이며 경과 시 `stale`, 미설정은 빈 hardware edges와 `partial`입니다. `version` 일치 조회와 ETag `304`를 지원하고 HTTP cache는 inventory·측정 자료의 잔여 유효시간까지만 허용합니다. 미측정 NVLink·NIC·bandwidth는 결측입니다. `.env`의 snapshot 경로를 바꾸면 서버를 재시작합니다.
 
 - `OBS_CLUSTER_UID`, `OBS_PROMETHEUS_URL`을 설정합니다. 단일 원천의 alias는 `OBS_CLUSTER_ALIASES`, 다중 클러스터 TSDB의 필수 matcher는 `OBS_PROMETHEUS_CLUSTER_ID`입니다.
-- GPU 경로는 PG 소유 관계 구현 전까지 `obs.admin`만 허용합니다. `obs.read`만 있으면 원천 호출 전에 `403 TENANT_BINDING_MISSING`입니다. catalog는 `obs.read`로 조회합니다.
+- GPU 경로는 `obs.admin` 또는 검증된 tenant GPU 소유 관계가 필요합니다. binding이 없으면 원천 호출 전에 `403 TENANT_BINDING_MISSING`입니다. catalog는 `obs.read`로 조회합니다.
 - `OBS_KUBE_API_URL`과 토큰·CA 파일 또는 명시적 `OBS_KUBE_CONFIG`를 설정하면 `kubernetes-asyncio` client로 Namespace·Node·Pod·Job·controller·허용 CRD·Event를 list/watch합니다. 기본 kubeconfig는 자동으로 읽지 않습니다. capability는 `OBS_NODE_CAPABILITY_PROFILES` JSON(`node_name`→profile), `OBS_KUBE_CAPABILITY_LABEL`의 Node label 순으로 적용합니다. instance 라벨만 있고 정책 설정이 없으면 `unmeasured`이며 `PROF_*` 부재만으로 DCP OFF를 추정하지 않습니다.
 
 PostgreSQL을 연결한 수집기는 cluster별 advisory lock을 보유한 하나만 동작합니다. `resource_objects`에는 UID·owner reference·허용된 상태/자원만 저장하고 env·command·args·임의 annotation·Pod template은 제외합니다. Event는 regarding/related UID를 보존하고 UID·resourceVersion·count로 중복을 제거합니다. 완료된 전체 LIST와 checkpoint를 한 transaction에 저장하며 실패한 부분 목록은 공개하지 않습니다. 재시작·410은 전체 LIST로 삭제를 reconcile하고 관측 공백을 기록합니다. Namespace를 먼저 수집하고 kube-system UID가 설정한 cluster UID와 다르면 저장을 거부합니다. 실제 과거 GPU 소유권은 Pod 이름 라벨만으로 생성하지 않습니다.
 - passthrough는 `OBS_PASSTHROUGH_RESOURCES`에 원본 resource 이름을 지정해야 표시됩니다. UUID는 `null`, 수량은 `resource_count`입니다. summary는 물리 GPU·MIG instance·resource 수를 분리합니다. 할당 정보·사용 가능한 GPU 수는 `absent/not_instrumented`입니다.
 - 시계열 선택은 반복 query `standard_name`입니다. timezone이 있는 RFC 3339 `start/end`를 UTC로 정규화하며 최대 7일입니다. DCGM M1 `step` 하한은 30초이며 작은 요청은 clamp합니다. `points`는 Prometheus 평가 시각, `source_timestamps`는 저장 표본 시각이며 둘 다 Unix seconds입니다. DCGM 내부 collect epoch를 뜻하지 않습니다. gauge 집계는 동일 저장 표본을 중복 계산하지 않습니다. counter의 `rate`는 Prometheus의 reset-aware rate를 사용합니다.
-- GPU anomaly는 현재 alert snapshot이며 과거 resolved alert를 복원하지 않습니다. 상세의 Event·할당, `/gpus/{uuid}/instances`·`allocations`와 나머지 미구현 경로는 후속 범위입니다. `/readyz`는 아직 설정 확인 골격입니다.
+- GPU anomaly는 현재 alert snapshot이며 과거 resolved alert를 복원하지 않습니다. 상세의 Event·할당, `/gpus/{uuid}/instances`·`allocations`와 나머지 미구현 경로는 후속 범위입니다.
 
 기본 cache TTL은 30초, 원천 장애 시 보존 상한은 120초입니다. 일부 실패는 `200 partial`, 보존된 응답은 `200 stale`, 조회 가능한 원천과 cache가 모두 없으면 `503`입니다. 테스트는 합성 응답과 HTTP mock을 사용하며 실제 클러스터·Keycloak 연동 검증은 별도입니다.
 
@@ -73,9 +107,9 @@ PostgreSQL을 연결한 수집기는 cluster별 advisory lock을 보유한 하�
 
 현재는 `pre-integration` 계약입니다. OpenAPI의 `x-implementation-status=implemented`는 구현 상태이고 실제 원천·기관 연동 검증을 뜻하지 않습니다. `[planned]` 경로는 유효 요청도 `501`입니다. 구현 응답의 data 모델·nullable 필드·오류 모델은 `/openapi.json`에 포함됩니다. 미지원 query·단일값 중복은 `400`, body 오타·형식 오류는 `422`입니다. `step/aggregation`은 시계열 경로에서만 받습니다.
 
-목록 query는 반복 인코딩(`style=form, explode=true`)입니다. `standard_name`, `signals`, `dimensions`, `group_by`, `include`, ID 필터는 최대 64개이며 CSV 문자열을 분할하지 않습니다. 이름·ID는 항목당 최대 256자이고 빈 값·공백·쉼표를 허용하지 않습니다. `include`는 GPU의 `metrics`, multicloud의 `allocations`만 받습니다. `filters` 문법은 `/observations` 구현 전에 확정합니다. 프록시의 `_`, `ts`, `utm_*` 같은 미지원 query도 400입니다. 추적 정보는 계약 헤더를 사용합니다.
+목록 query는 반복 인코딩(`style=form, explode=true`)입니다. `standard_name`, `signals`, `dimensions`, `group_by`, `include`, ID 필터는 최대 64개이며 CSV 문자열을 분할하지 않습니다. 이름·ID는 항목당 최대 256자이고 빈 값·공백·쉼표를 허용하지 않습니다. `include`는 GPU의 `metrics`, multicloud의 `allocations`만 받습니다. `filters`는 위의 JSON 동등 조건을 사용합니다. 프록시의 `_`, `ts`, `utm_*` 같은 미지원 query도 400입니다. 추적 정보는 계약 헤더를 사용합니다.
 
-`/gpus?gpu_uuid=GPU-a&gpu_uuid=GPU-b`는 지정한 물리 GPU 집합을 한 번에 조회합니다. 같은 필터 안에서는 OR, 다른 필터와 AND이며 중복 ID는 결과를 중복시키지 않습니다. 필터 후 pagination·`meta.total`을 적용하고 모르는 ID는 결과에서 빠집니다. `/workloads?workload_id=w1&workload_id=w2`는 같은 의미의 계획 계약이며 아직 501입니다. `as_of` query 6곳과 scheduler body는 timezone 있는 RFC 3339를 UTC로 정규화합니다. epoch 숫자·timezone 생략은 받지 않습니다.
+`/gpus?gpu_uuid=GPU-a&gpu_uuid=GPU-b`는 지정한 물리 GPU 집합을 한 번에 조회합니다. 같은 필터 안에서는 OR, 다른 필터와 AND이며 중복 ID는 결과를 중복시키지 않습니다. 필터 후 pagination·`meta.total`을 적용하고 모르는 ID는 결과에서 빠집니다. `/workloads?workload_id=w1&workload_id=w2`도 같은 의미로 구현했습니다. `as_of` query와 scheduler body는 timezone 있는 RFC 3339를 UTC로 정규화합니다. 저장하지 않은 workload 과거 snapshot은 `409 SNAPSHOT_NOT_AVAILABLE`입니다. epoch 숫자·timezone 생략은 받지 않습니다.
 
 GPU의 `gpu_index`, `memory_total_bytes`는 nonnegative `int64` 또는 `null`입니다. 잘못된 원천 수치를 반올림·절삭하지 않고 품질 사유를 붙입니다. MIG 상세는 검증된 부모 `gpu_uuid`와 요청 `mig_uuid`, `gpu_instance_id`를 함께 내보냅니다. 부모·instance 연결이 손상되거나 모호하면 503이며 확인되지 않은 UUID는 404입니다.
 
@@ -97,17 +131,19 @@ OBS는 별도 Service/host의 응용 API입니다. Kubernetes API server의 `/ap
 
 ```text
 app/
-├─ main.py            FastAPI 앱, HTTP client·Node watch 수명 관리, 라우터 등록
+├─ main.py            FastAPI 앱, HTTP·PG·Kubernetes·품질 cache 수명 관리
 ├─ settings.py        환경변수 설정
 ├─ middleware/        correlation id
-├─ deps/              auth(JWT 검증·scope), params(시간·페이지 공통 파라미터)
-├─ adapters/          TSDB·Loki·Node list/watch·catalog 파일 로더
-├─ data/              nvidia-dcgm.v1.json (23종 mapping)
-├─ services/          GPU inventory·조회·시계열 정규화·품질
+├─ deps/              auth·tenant 인가, 시간·페이지·서명 cursor
+├─ adapters/          TSDB·Loki·Kubernetes list/watch·catalog 로더
+├─ data/              nvidia-dcgm.v1.json (GPU 23종; 관측 metric 15종은 catalog에 추가)
+├─ repositories/      PG 연결·UID 원장·workload 투영·상태/이벤트 조회
+├─ services/          GPU·인프라·관측 질의·lifecycle·품질 cache
 ├─ routers/           auth, ops, clusters, topologies, nodes, gpus, workloads, runs, profile_sessions,
 │                     diagnosis, correlation, ai_platforms, platform_products, scheduler, events, catalog
 └─ schemas/           envelope·오류 본문, auth, profile_sessions, scheduler 요청 모델
-tests/                smoke·auth·routing·adapter·catalog·GPU 테스트
+alembic/              스키마 revision 0001~0003
+tests/                계약·단위·mock·격리 PostgreSQL 통합 회귀
 ```
 
 응답은 `{schema_version, data, quality, meta, links}` envelope을 공유합니다. 아직 원천이 연결되지 않은 경로는 `501 NOT_IMPLEMENTED`를 반환하며, 라우팅 구조와 데이터 계약 상세는 내부 설계 문서를 따릅니다.

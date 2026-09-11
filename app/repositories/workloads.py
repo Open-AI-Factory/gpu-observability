@@ -13,7 +13,8 @@ from app import settings
 from app.deps.tenant import Access, get_access
 from app.schemas.errors import ApiError
 from app.services.gpus import cluster_uid
-from app.services.lifecycle import infer
+from app.services.lifecycle import infer, REASONS
+from app.schemas.catalog import WORKLOAD_STATUS
 
 # Persisted identity namespace: never change after the first issued projection.
 NS_GPUORC = UUID('3fa35d30-438f-5e1b-9393-1cc8b58c2344')
@@ -23,17 +24,7 @@ GENERATIONS = {'ReplicaSet', 'Revision', 'ControllerRevision'}
 KINDS = FINITE | SERVICES | GENERATIONS | {'Pod', 'CronJob', 'Configuration', 'Notebook', 'RayCluster', 'VirtualMachine', 'VirtualMachineInstance'}
 PRIMARY_TYPES = {'TRAINING', 'INFERENCE', 'FINE_TUNING', 'DISTRIBUTED_TRAINING', 'BATCH_INFERENCE',
                  'REALTIME_INFERENCE', 'LLM_SERVING', 'IMAGE_PROCESSING', 'DATA_PREPROCESSING', 'UNKNOWN'}
-STATES = {'Pending', 'ResourceWait', 'Scheduled', 'Initializing', 'Running', 'Completed', 'Failed', 'Profiling', 'Stopped', 'Evicted'}
-REASONS = {'ImagePullBackOff', 'CrashLoopBackOff', 'GPUUnavailable', 'InsufficientGPU', 'OOMKilled', 'CUDAError',
-           'NCCLError', 'XIDError', 'Preempted', 'NodeNotReady', 'UserStopped', 'QuotaInsufficientCPU'}
-
-
-def stamp(value):
-    try:
-        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
-    except (ValueError, TypeError, AttributeError):
-        return None
+STATES = frozenset(WORKLOAD_STATUS)
 
 
 def owner_summary(row):
@@ -216,17 +207,28 @@ def project_workloads(connection, cluster, namespaces, observed):
             VALUES (:id,:cluster,:namespace_uid,:namespace,:name,:kind,:owner,:source,:primary,:platform,:status,:submitted,:latest,CAST(:data AS jsonb),:observed,:deleted)
             ON CONFLICT(workload_id) DO UPDATE SET name=excluded.name,kind=excluded.kind,owner_uid=excluded.owner_uid,
               identity_source=excluded.identity_source,primary_type=excluded.primary_type,platform_type=excluded.platform_type,
-              status=excluded.status,submitted_at=excluded.submitted_at,latest_run_id=excluded.latest_run_id,data=excluded.data,
+              status=CASE WHEN excluded.latest_run_id IS NULL THEN NULL ELSE workloads.status END,
+              reason=CASE WHEN excluded.latest_run_id IS NULL THEN NULL ELSE workloads.reason END,
+              submitted_at=excluded.submitted_at,latest_run_id=excluded.latest_run_id,
+              data=excluded.data || (workloads.data - ARRAY['owner','slo_class','classification_source']),
               observed_at=excluded.observed_at,deleted_at=excluded.deleted_at
-              WHERE workloads.cluster_uid=excluded.cluster_uid AND workloads.namespace_uid=excluded.namespace_uid'''), workloads)
+              WHERE workloads.cluster_uid=excluded.cluster_uid AND workloads.namespace_uid=excluded.namespace_uid
+                AND (workloads.name,workloads.kind,workloads.owner_uid,workloads.identity_source,workloads.primary_type,
+                     workloads.platform_type,workloads.submitted_at,workloads.latest_run_id,workloads.observed_at,workloads.deleted_at,
+                     workloads.data - ARRAY['reason_codes','lifecycle_rule_version'])
+                  IS DISTINCT FROM (excluded.name,excluded.kind,excluded.owner_uid,excluded.identity_source,excluded.primary_type,
+                     excluded.platform_type,excluded.submitted_at,excluded.latest_run_id,excluded.observed_at,excluded.deleted_at,
+                     excluded.data - 'reason_codes')'''), workloads)
     if runs:
         connection.execute(text('''INSERT INTO workload_runs(run_id,workload_id,cluster_uid,namespace_uid,identity_source,status,submitted_at,retry_count,data,observed_at)
             VALUES (:id,:workload,:cluster,:namespace,:source,:status,:submitted,:retry,CAST(:data AS jsonb),:observed)
-            ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,retry_count=excluded.retry_count,
-              data=excluded.data || jsonb_strip_nulls(jsonb_build_object('identity_alias_for',workload_runs.data->'identity_alias_for')),
+            ON CONFLICT(run_id) DO UPDATE SET
+              data=excluded.data || (workload_runs.data - ARRAY['owner','generation_uid','owner_chain','resource_uids','pods']),
               observed_at=excluded.observed_at
               WHERE workload_runs.workload_id=excluded.workload_id AND workload_runs.cluster_uid=excluded.cluster_uid
-                AND workload_runs.namespace_uid=excluded.namespace_uid'''), runs)
+                AND workload_runs.namespace_uid=excluded.namespace_uid
+                AND (workload_runs.observed_at,workload_runs.data - ARRAY['reason_codes','lifecycle_rule_version','retry_count_source','identity_alias_for','identity_excluded_reason'])
+                  IS DISTINCT FROM (excluded.observed_at,excluded.data - 'reason_codes')'''), runs)
     old = connection.execute(text("SELECT * FROM resource_relations WHERE cluster_uid=:cluster AND upper_inf(valid_time) AND relation_type IN ('owner','run')" + scope), params).mappings().all()
     active = set()
     for relation in old:
@@ -247,10 +249,12 @@ def project_workloads(connection, cluster, namespaces, observed):
             FROM workload_runs canonical WHERE old.cluster_uid=:cluster AND old.run_id=:pod AND canonical.run_id=:run
                 AND old.identity_source='fallback_pod_uid' AND canonical.identity_source='revision_uid'
                 AND old.workload_id=canonical.workload_id AND old.namespace_uid=canonical.namespace_uid
-                AND old.data->'owner'->>'uid'=canonical.data->'owner'->>'uid' ''') , aliases)
+                AND old.data->'owner'->>'uid'=canonical.data->'owner'->>'uid'
+                AND old.data->>'identity_alias_for' IS DISTINCT FROM canonical.run_id ''') , aliases)
     # Retain earlier projection artifacts for audit, but do not count VM/Notebook spec snapshots as executions.
     connection.execute(text('''UPDATE workload_runs SET data=data || '{"identity_excluded_reason":"NOT_A_RUN_GENERATION"}'::jsonb
         WHERE cluster_uid=:cluster AND identity_source='revision_uid' AND jsonb_array_length(data->'pods')=0
+            AND data->>'identity_excluded_reason' IS DISTINCT FROM 'NOT_A_RUN_GENERATION'
             AND data->'owner'->>'kind' NOT IN ('Deployment','StatefulSet','DaemonSet','InferenceService','Service','ReplicaSet','Revision','ControllerRevision')''' + scope), params)
     from app.repositories.lifecycle import persist_lifecycle
     persist_lifecycle(connection, cluster, decisions, previous_runs, observed)
@@ -277,7 +281,8 @@ class WorkloadStore:
         return values
 
     def records(self, table, *, key=None, value=None, window=None, filters=None, paging=None, sort='-submitted_at', include_aliases=False):
-        assert table in {'workloads', 'workload_runs'}
+        if table not in {'workloads', 'workload_runs'}:
+            raise ValueError('unsupported workload table')
         params = {'cluster': cluster_uid(), 'namespaces': self.namespaces(window)}
         where = ['cluster_uid=:cluster']
         if table == 'workload_runs':
@@ -291,7 +296,8 @@ class WorkloadStore:
                 WHERE grant_scope.namespace_uid=''' + table + '.namespace_uid AND grant_scope.valid_from<=submitted_at)')
             params['grants'] = json.dumps([{'namespace_uid': g['namespace_uid'], 'valid_from': g['valid_from'].isoformat()} for g in self.access.grants])
         if key:
-            assert key in {'workload_id', 'run_id'}
+            if key not in {'workload_id', 'run_id'}:
+                raise ValueError('unsupported workload key')
             where.append(key + '=:value')
             params['value'] = value
         if window:
@@ -304,7 +310,8 @@ class WorkloadStore:
                 where.append('workload_id=ANY(:workload_id)')
                 params[name] = sorted(set(val))
             else:
-                assert name in {'namespace', 'status', 'reason', 'primary_type', 'platform_type', 'kind'}
+                if name not in {'namespace', 'status', 'reason', 'primary_type', 'platform_type', 'kind'}:
+                    raise ValueError('unsupported workload filter')
                 where.append(name + '=:' + name)
                 params[name] = val
         column = sort.lstrip('-')
@@ -367,8 +374,8 @@ class WorkloadStore:
         with self.database.transaction() as connection:
             rows = connection.execute(text("SELECT available,synced,observed_at,gap_since FROM source_checkpoints WHERE cluster_uid=:cluster AND source=ANY(:sources)"), {'cluster': cluster_uid(), 'sources': list(sources)}).mappings().all()
             clause = '' if self.access.admin else ' AND namespace_uid=ANY(:namespaces)'
-            findings = connection.scalar(text('SELECT EXISTS(SELECT 1 FROM metadata_consistency_findings WHERE cluster_uid=:cluster AND closed_at IS NULL' + clause + ')'),
-                {'cluster': cluster_uid(), 'namespaces': self.access.namespaces})
+            findings = connection.execute(text('SELECT code,bool_or(closed_at IS NULL) AS active FROM metadata_consistency_findings WHERE cluster_uid=:cluster' + clause + ' GROUP BY code'),
+                {'cluster': cluster_uid(), 'namespaces': self.access.namespaces}).mappings().all()
         reasons = {'HISTORY_INCOMPLETE'}
         now = datetime.now(timezone.utc)
         stale = len(rows) != len(sources) or any(not r['available'] or not r['synced'] or not r['observed_at'] or (now-r['observed_at']).total_seconds() > 120 for r in rows)
@@ -376,8 +383,13 @@ class WorkloadStore:
             reasons.add('SOURCE_UNAVAILABLE')
         if any(r['gap_since'] for r in rows):
             reasons.add('HISTORY_GAP')
-        if findings:
+        if any(r['code'] != 'PROJECTION_FAILED' and r['active'] for r in findings):
             reasons.add('IDENTITY_AMBIGUOUS')
+        if any(r['code'] == 'PROJECTION_FAILED' for r in findings):
+            reasons.add('HISTORY_GAP')
+        if any(r['code'] == 'PROJECTION_FAILED' and r['active'] for r in findings):
+            stale = True
+            reasons.add('PROJECTION_FAILED')
         return 'stale' if stale else 'partial', sorted(reasons)
 
 

@@ -15,6 +15,7 @@ from app.schemas.workloads import LifecycleStatus, StatusHistory, TimelineItem, 
 from app.deps.tenant import Access, get_access
 from app.schemas.observations import Observation
 from app.services.observations import Observations
+from app.deps.params import optional_time_window
 
 router = APIRouter(prefix="/workloads", tags=["workloads"])
 
@@ -31,7 +32,7 @@ def list_workloads(
     owner_kind: str | None = None,
     workload_id: list[QueryItem] | None = Query(None, max_length=64, description="OR within this filter, AND with other filters; deduplicated before pagination"),
     sort: str = Query("-submitted_at", pattern=r"^-?(submitted_at|name)$"),
-    window: TimeWindow = Depends(time_window),
+    window: TimeWindow | None = Depends(optional_time_window),
     paging: Page = Depends(page),
     store: WorkloadStore = Depends(get_workload_store),
 ) -> Envelope:

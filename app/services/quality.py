@@ -81,14 +81,11 @@ class QualityCache:
                 raise ApiError(503,'BACKEND_UNAVAILABLE','metadata schema revision is not current')
             params = {'cluster':settings.CLUSTER_UID}
             size = connection.scalar(text("SELECT coalesce(sum(octet_length(data::text)),0) FROM resource_objects WHERE cluster_uid=:cluster AND deleted_at IS NULL AND (resource IN ('nodes','pods','customresourcedefinitions') OR resource LIKE '%.%')"),params)
-            if size > settings.BACKEND_MAX_BYTES:
-                raise ApiError(429,'SERIES_LIMIT_EXCEEDED','quality metadata byte bound exceeded')
-            checkpoints = [dict(r) for r in connection.execute(text('SELECT source,available,synced,observed_at,gap_since,reason_code FROM source_checkpoints WHERE cluster_uid=:cluster LIMIT 101'),params).mappings()]
-            objects = [dict(r) for r in connection.execute(text("SELECT resource,namespace_uid,observed_at,data FROM resource_objects WHERE cluster_uid=:cluster AND deleted_at IS NULL AND (resource IN ('nodes','pods','customresourcedefinitions') OR resource LIKE '%.%') LIMIT 20001"),params).mappings()]
+            checkpoints = [dict(r) for r in connection.execute(text("SELECT source,available,synced,observed_at,gap_since,reason_code FROM source_checkpoints WHERE cluster_uid=:cluster AND source<>'_collector' LIMIT 101"),params).mappings()]
+            objects = [dict(r) for r in connection.execute(text("SELECT resource,namespace_uid,observed_at,data FROM resource_objects WHERE cluster_uid=:cluster AND deleted_at IS NULL AND (resource IN ('nodes','pods','customresourcedefinitions') OR resource LIKE '%.%') LIMIT 20001"),params).mappings()] if size <= settings.BACKEND_MAX_BYTES else []
             findings = [dict(r) for r in connection.execute(text('SELECT namespace_uid,code,count(*) AS count FROM metadata_consistency_findings WHERE cluster_uid=:cluster AND closed_at IS NULL GROUP BY namespace_uid,code LIMIT 1001'),params).mappings()]
-        if len(checkpoints)>100 or len(objects)>20000 or len(findings)>1000:
-            raise ApiError(429,'SERIES_LIMIT_EXCEEDED','quality metadata bound exceeded')
-        return checkpoints,objects,findings
+        limited = size > settings.BACKEND_MAX_BYTES or len(checkpoints)>100 or len(objects)>20000 or len(findings)>1000
+        return checkpoints, objects if not limited else [], findings[:1000], limited
 
     async def ready(self, client, source):
         try:
@@ -113,7 +110,7 @@ class QualityCache:
                  *[self.ready(client,source) for source,client in self.clients.items()]]
         results = await asyncio.gather(*tasks,return_exceptions=True)
         metadata, targets, up, metrics, timestamps, loki, pyro = results
-        checkpoints,objects,findings = metadata if not isinstance(metadata,Exception) else ([],[],[])
+        checkpoints,objects,findings,limited = metadata if not isinstance(metadata,Exception) else ([],[],[],False)
         rows = [quality_row('postgresql',now,not isinstance(metadata,Exception),observed=now),
                 quality_row('tsdb',now,all(not isinstance(r,Exception) for r in (targets,up,metrics,timestamps)),observed=now)]
         rows[1]['reason_codes'] = sorted(set(rows[1]['reason_codes']) | {reason for result in (targets,up,metrics,timestamps)
@@ -164,18 +161,21 @@ class QualityCache:
                 if (r.get('labels',{}).get('job'),r.get('labels',{}).get('instance')) in instances
                 if (m:=re.fullmatch(r'(\d+)s',str(r.get('scrapeInterval',''))))})
             rows.append(row)
+        rows.append(quality_row('metadata-snapshot',now,not isinstance(metadata,Exception) and not limited,
+            observed=now,reasons=['METADATA_LIMIT_EXCEEDED'] if limited else []))
         self.saved = {'at':now, 'rows':rows, 'objects':objects, 'findings':findings,
                       'up':up_rows, 'metrics':metric_rows, 'targets':target_rows, 'checkpoints':checkpoints}
 
     def read(self):
         if self.saved is None:
             raise ApiError(503,'QUALITY_CACHE_NOT_READY','quality cache is not ready',headers={'Retry-After':'5'})
-        result = copy.deepcopy(self.saved)
+        # Payloads are replaced as a whole by refresh; only response quality rows are mutated.
+        result = {**self.saved, 'rows':copy.deepcopy(self.saved['rows'])}
         elapsed = max(0,time.time()-result['at'])
         for row in result['rows']:
             if row['freshness_seconds'] is not None:
                 row['freshness_seconds'] += elapsed
-            threshold = 120 if row['source'] in {'postgresql','tsdb','loki','pyroscope','prometheus-targets','kubernetes'} or row['source'].startswith('kubernetes/') else 60 if row['source'] in {'dcgm','node-exporter','kubevirt'} else 30
+            threshold = 120 if row['source'] in {'postgresql','tsdb','loki','pyroscope','prometheus-targets','kubernetes','metadata-snapshot'} or row['source'].startswith('kubernetes/') else 60 if row['source'] in {'dcgm','node-exporter','kubevirt'} else 30
             if row['availability']=='available' and row['freshness_seconds'] is not None and row['freshness_seconds'] > threshold:
                 row.update(availability='degraded',missing_reason='stale',reason_codes=sorted(set(row['reason_codes']) | {'SOURCE_STALE'}))
             if elapsed > 120:
@@ -211,9 +211,12 @@ class QualityCache:
                         and (access.admin or (r['metric'].get('namespace'),r['metric'].get('pod')) in allowed_pods)]
             healthy = {(r['metric'].get('job'),r['metric'].get('instance')) for r in saved['up'] if r['value'][1]=='1'}
             scraped = {(r.get('labels',{}).get('job'),r.get('labels',{}).get('instance')) for r in saved['targets'] if r.get('health')=='up'}
+            intervals = {(r.get('labels',{}).get('job'),r.get('labels',{}).get('instance')):float(m.group(1)) * (60 if m.group(2)=='m' else 1)
+                for r in saved['targets'] if (m:=re.fullmatch(r'(\d+(?:\.\d+)?)(s|m)',str(r.get('scrapeInterval','')))) and float(m.group(1))>0}
             telemetry = bool(matching) and all((r['metric'].get('job'),r['metric'].get('instance')) in healthy & scraped
-                and r.get('valid_sample',False) and r['source_timestamp'] is not None and 0<=time.time()-r['source_timestamp']<=30 for r in matching)
-            stale = quality['kubernetes']['availability']!='available' or time.time()-saved['at']>120
+                and r.get('valid_sample',False) and r['source_timestamp'] is not None
+                and 0<=saved['at']-r['source_timestamp']<=2*intervals.get((r['metric'].get('job'),r['metric'].get('instance')),30 if name=='kubevirt' else 15) for r in matching)
+            stale = quality['kubernetes']['availability']!='available' or time.time()-saved['at']>120 or quality.get('metadata-snapshot',{}).get('availability','available')!='available'
             reasons = set()
             if stale:
                 reasons.add('SOURCE_STALE')

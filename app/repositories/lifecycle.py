@@ -13,12 +13,13 @@ from app.services.lifecycle import TERMINAL, earliest
 def persist_lifecycle(connection, cluster, decisions, previous, observed):
     if not decisions:
         return
+    phase_order = {'Pending': 0, 'ResourceWait': 0, 'Scheduled': 1, 'Initializing': 2, 'Running': 3}
     ids = list(decisions)
     rows = connection.execute(text('SELECT * FROM workload_runs WHERE cluster_uid=:cluster AND run_id=ANY(:ids)'),
                               {'cluster': cluster, 'ids': ids}).mappings().all()
     last = {r['run_id']: r for r in connection.execute(text('''SELECT DISTINCT ON (run_id) * FROM workload_status_history
         WHERE cluster_uid=:cluster AND run_id=ANY(:ids) AND coalesce((quality->>'applied_to_current')::boolean,true)
-        ORDER BY run_id,source_timestamp DESC,observed_at DESC,sequence DESC'''),
+        ORDER BY run_id,observed_at DESC,sequence DESC'''),
         {'cluster': cluster, 'ids': ids}).mappings()}
     aliases = connection.execute(text("SELECT * FROM workload_runs WHERE cluster_uid=:cluster AND data->>'identity_alias_for'=ANY(:ids)"),
                                  {'cluster': cluster, 'ids': ids}).mappings().all()
@@ -37,13 +38,22 @@ def persist_lifecycle(connection, cluster, decisions, previous, observed):
             if (observed-decision['source_timestamp']).total_seconds() > 30:
                 flags.add('LATE_ARRIVAL')
         # A confirmed terminal owner condition supersedes an estimated nonterminal observation.
-        keep = old and old['data'].get('lifecycle_rule_version') == 'lifecycle.v1' and (
-            late and decision['status'] is not None and decision['status'] not in TERMINAL or old['status'] in TERMINAL)
+        pod_eviction = old and old['status'] == 'Evicted' and old['data']['owner']['kind'] != 'Pod'
+        new_attempt = prior and {'RETRY_PENDING', 'TIMESTAMP_ESTIMATED'} <= set(prior['quality']['reason_codes']) \
+            and decision['source_uid'] != prior['source_uid'] and decision['status'] in {'Scheduled', 'Initializing', 'Running'}
+        confirmed_progress = prior and 'TIMESTAMP_ESTIMATED' in prior['quality']['reason_codes'] \
+            and not {'TIMESTAMP_ESTIMATED', 'TIMESTAMP_INVALID'} & flags \
+            and phase_order.get(decision['status'], -1) > phase_order.get(prior['status'], 4)
+        keep = old and not pod_eviction and old['data'].get('lifecycle_rule_version') == 'lifecycle.v1' and (
+            late and not (new_attempt or confirmed_progress) and decision['status'] is not None and decision['status'] not in TERMINAL or old['status'] in TERMINAL)
         state = old['status'] if keep else decision['status']
         reason = old['reason'] if keep else decision['reason']
         if decision['status'] is not None and (not prior or (prior['status'], prior['reason']) != (decision['status'], decision['reason'])):
             event_id = str(uuid5(NAMESPACE_URL, '/'.join([cluster, rid, decision['source_uid'], decision['resource_version'],
                 decision['status'], decision['reason'] or '', 'lifecycle.v1'])))
+            if confirmed_progress:
+                # Preserve an earlier rejected fact while recording its corrected application.
+                event_id = str(uuid5(NAMESPACE_URL, event_id + '/confirmed-progress'))
             quality = {'rule_version': 'lifecycle.v1', 'reason_codes': sorted(flags), 'previous_status': prior['status'] if prior else None,
                        'previous_status_basis': 'observed_applied',
                        'applied_to_current': not bool(keep) or (old['status'],old['reason']) == (decision['status'],decision['reason']),
@@ -70,10 +80,14 @@ def persist_lifecycle(connection, cluster, decisions, previous, observed):
             ON CONFLICT(event_id) DO NOTHING'''), histories)
     if updates:
         connection.execute(text('''UPDATE workload_runs SET status=:status,reason=:reason,first_scheduled_at=:scheduled,
-            first_running_at=:running,completed_at=:completed,retry_count=:retry,data=CAST(:data AS jsonb) WHERE run_id=:run'''), updates)
+            first_running_at=:running,completed_at=:completed,retry_count=:retry,data=CAST(:data AS jsonb) WHERE run_id=:run
+            AND (status,reason,first_scheduled_at,first_running_at,completed_at,retry_count,data)
+              IS DISTINCT FROM (:status,:reason,:scheduled,:running,:completed,:retry,CAST(:data AS jsonb))'''), updates)
         connection.execute(text('''UPDATE workloads w SET status=r.status,reason=r.reason,
             data=w.data || jsonb_build_object('reason_codes',r.data->'reason_codes','lifecycle_rule_version','lifecycle.v1')
-            FROM workload_runs r WHERE r.cluster_uid=:cluster AND r.run_id=ANY(:ids) AND w.latest_run_id=r.run_id AND w.workload_id=r.workload_id'''),
+            FROM workload_runs r WHERE r.cluster_uid=:cluster AND r.run_id=ANY(:ids) AND w.latest_run_id=r.run_id AND w.workload_id=r.workload_id
+            AND (w.status,w.reason,w.data->'reason_codes',w.data->>'lifecycle_rule_version')
+              IS DISTINCT FROM (r.status,r.reason,r.data->'reason_codes','lifecycle.v1')'''),
             {'cluster': cluster, 'ids': ids})
 
 
@@ -140,7 +154,8 @@ class LifecycleStore:
                 FROM events WHERE sequence<=:events_max'''
             for name, value in (filters or {}).items():
                 if value is not None:
-                    assert name in {'event_type', 'reason', 'severity'}
+                    if name not in {'event_type', 'reason', 'severity'}:
+                        raise ValueError('unsupported event filter')
                     column = "CASE WHEN event_type='Warning' THEN 'warning' ELSE 'info' END" if name == 'severity' else name
                     clause += ' AND ' + column + '=:' + name
                     params[name] = value

@@ -13,6 +13,13 @@ PROMETHEUS_URL = os.getenv("OBS_PROMETHEUS_URL", "http://localhost:9090")
 LOKI_URL = os.getenv("OBS_LOKI_URL", "http://localhost:3100")
 PYROSCOPE_URL = os.getenv("OBS_PYROSCOPE_URL", "http://localhost:4040")
 DATABASE_URL = os.getenv("OBS_DATABASE_URL", "")  # empty = metadata DB not connected (BFF v0)
+DB_POOL_SIZE = int(os.getenv('OBS_DB_POOL_SIZE', '5'))
+DB_POOL_TIMEOUT_SECONDS = float(os.getenv('OBS_DB_POOL_TIMEOUT_SECONDS', '5'))
+if not 2 <= DB_POOL_SIZE <= 100 or not 0 < DB_POOL_TIMEOUT_SECONDS <= 60:
+    raise ValueError('OBS_DB_POOL_SIZE must be 2..100 and OBS_DB_POOL_TIMEOUT_SECONDS must be >0 and <=60')
+READY_REQUIRED_SOURCES = frozenset(s.strip() for s in os.getenv('OBS_READY_REQUIRED_SOURCES', 'postgresql,tsdb,kubernetes,loki,pyroscope').split(',') if s.strip())
+if not READY_REQUIRED_SOURCES or not READY_REQUIRED_SOURCES <= {'postgresql','tsdb','kubernetes','loki','pyroscope'}:
+    raise ValueError('OBS_READY_REQUIRED_SOURCES must be a nonempty subset of postgresql,tsdb,kubernetes,loki,pyroscope')
 BACKEND_TIMEOUT_SECONDS = float(os.getenv("OBS_BACKEND_TIMEOUT_SECONDS", "5"))
 BACKEND_MAX_BYTES = int(os.getenv("OBS_BACKEND_MAX_BYTES", "16777216"))
 TSDB_MAX_SERIES = int(os.getenv("OBS_TSDB_MAX_SERIES", "5000"))
