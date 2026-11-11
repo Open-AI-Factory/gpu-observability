@@ -158,6 +158,7 @@ class LifecycleStatus(BaseModel):
     observed_at: datetime
     rule_version: str = 'lifecycle.v1'
     jct: JCT | None
+    active_profile_session_id: str | None = None
 
 
 class Transition(BaseModel):

@@ -9,7 +9,7 @@ from app.schemas.errors import ApiError, PLANNED, not_implemented
 from app.repositories.workloads import PRIMARY_TYPES, REASONS, STATES, WorkloadStore, get_workload_store
 from app.schemas.workloads import Run, Workload, WorkloadDetail, run_record, workload_record
 from app.services.gpus import cluster_uid
-from app.repositories.lifecycle import LifecycleStore
+from app.repositories.lifecycle import LifecycleStore, active_session
 from app.services.lifecycle import jct
 from app.schemas.workloads import LifecycleStatus, StatusHistory, TimelineItem, WorkloadEvent
 from app.deps.tenant import Access, get_access
@@ -80,8 +80,12 @@ def status(workload_id: str, request: Request, run_id: str | None = None, store:
     source = LifecycleStore(store, workload_id, run_id, latest=True)
     row = source.run or source.workload
     quality, reasons = store.quality()
+    session = active_session(store.database, row['cluster_uid'], source.run['run_id']) if source.run else None
+    # Profiling is a read-time overlay of Running with an active M3 session; persisted history keeps the observed status.
+    current = 'Profiling' if session and session['mode'] == 'diagnostic' and row['status'] == 'Running' else row['status']
     return envelope({'workload_id': workload_id, 'run_id': source.run['run_id'] if source.run else None,
-        'status': row['status'], 'reason': row['reason'], 'observed_at': row['observed_at'], 'jct': jct(row) if source.run else None},
+        'status': current, 'reason': row['reason'], 'observed_at': row['observed_at'], 'jct': jct(row) if source.run else None,
+        'active_profile_session_id': session['session_id'] if session else None},
         request=request, status=quality, reason_codes=sorted(set(reasons) | set(row['data']['reason_codes'])), sources=['kubernetes','metadata'])
 
 
@@ -142,7 +146,7 @@ def timeline(
     source = LifecycleStore(store, workload_id, run_id)
     rows, next_cursor = source.page(request, window, paging, signals)
     quality, reasons = store.quality(('pods','namespaces','events') if 'event' in signals else ('pods','namespaces'))
-    reasons += [signal.upper()+'_NOT_INSTRUMENTED' for signal in sorted(set(signals) & {'session','anomaly'})]
+    reasons += ['ANOMALY_NOT_INSTRUMENTED'] if 'anomaly' in signals else []
     if 'allocation' in signals:
         reasons.append('ALLOCATION_COVERAGE_UNVERIFIED')
     return envelope(rows, request=request, next_cursor=next_cursor, limit=paging.limit, status=quality,

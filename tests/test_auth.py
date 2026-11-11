@@ -73,7 +73,7 @@ def test_scope_enforced_on_write_route():
 
     admin = login("admin", "admin")
     r = client.post("/api/v1/profile-sessions", json=body, headers=bearer(admin))
-    assert r.status_code == 501  # authorized, not implemented yet
+    assert r.status_code == 503 and r.json()["code"] == "BACKEND_UNAVAILABLE"  # authorized; metadata DB not configured
 
 
 def test_requested_scope_is_narrowed():
@@ -124,7 +124,8 @@ def test_client_roles_do_not_cross_audiences():
 ])
 def test_dedicated_scope_does_not_require_read(scope, path, body):
     token = login("admin", "admin", scopes=scope)
-    assert client.post("/api/v1" + path, headers=bearer(token), json=body).status_code == 501
+    # Past authorization: planned skeletons answer 501, implemented session admission needs the metadata DB (503 here).
+    assert client.post("/api/v1" + path, headers=bearer(token), json=body).status_code == (503 if path == "/profile-sessions" else 501)
     assert client.get("/api/v1/clusters", headers=bearer(token)).status_code == 403
 
 

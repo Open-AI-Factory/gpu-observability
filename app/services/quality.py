@@ -33,7 +33,7 @@ PLATFORMS = {
 }
 PRODUCTS = {'CapabilitySnapshot','ResourceSnapshot','PerformanceProfile','TopologyGraph','RuntimeFeedback','QueueAllocationLedger','DataQuality'}
 SIGNALS = {'metrics','events','logs','profiles'}
-SCHEMA_REVISION = '0004'
+SCHEMA_REVISION = '0005'
 
 
 def quality_row(source, checked, available, *, observed=None, reasons=()):

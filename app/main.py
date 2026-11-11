@@ -18,6 +18,7 @@ from app.adapters.loki import Loki
 from app.adapters.tsdb import TSDB
 from app.services.allocations import AllocationCollector
 from app.services.gpus import GPUService
+from app.services.profiling import ProfileController
 from app.repositories.database import Database
 from app.repositories.resources import ResourceStore
 from app.services.quality import QualityCache
@@ -66,9 +67,11 @@ async def lifespan(app: FastAPI):
         app.state.tsdb = TSDB(tsdb_client)
         app.state.loki = Loki(loki_client)
         app.state.gpus = GPUService(app.state.tsdb, app.state.nodes)
+        app.state.pyroscope = pyroscope_client
         app.state.quality = QualityCache(app.state.database, app.state.tsdb, loki_client, pyroscope_client)
         app.state.allocations = AllocationCollector(app.state.database, app.state.tsdb)
-        workers = (app.state.quality, app.state.collector, app.state.allocations)
+        app.state.profiles = ProfileController(app.state.database, kube_client)
+        workers = (app.state.quality, app.state.collector, app.state.allocations, app.state.profiles)
         for worker in workers:
             worker.start()
         try:

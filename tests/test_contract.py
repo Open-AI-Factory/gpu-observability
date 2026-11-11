@@ -77,7 +77,8 @@ def test_planned_operations_keep_explicit_http_semantics():
         headers = bearer(login("admin", "admin"))
         response = client.get("/api/v1/inference/models/saturation", params={"model_name": "org/model:revision"}, headers=headers)
         assert response.status_code == 501
-        assert client.post("/api/v1/profile-sessions/ps-test:stop", headers=headers).status_code == 501
+        assert client.post("/api/v1/profile-sessions/ps-test:stop", headers=headers).status_code == 503
+        assert client.post("/api/v1/scheduler/profiles:resolve", json={}, headers=headers).status_code in {422, 501}
         assert client.delete("/api/v1/profile-sessions/ps-test", headers=headers).status_code == 405
         schema = client.get("/openapi.json").json()
     anomaly = schema["paths"]["/api/v1/gpus/anomalies"]["get"]

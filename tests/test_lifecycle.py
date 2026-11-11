@@ -145,7 +145,8 @@ def test_timeline_late_history_and_missing_signals(workload_api, monkeypatch):
     timeline=client.get(f'/api/v1/workloads/{wid("Pod","solo")}/timeline',params=window(now),headers=admin)
     assert timeline.status_code==200,timeline.text
     body=timeline.json()
-    assert {'SESSION_NOT_INSTRUMENTED','ANOMALY_NOT_INSTRUMENTED'} <= set(body['quality']['reason_codes'])
+    # Session transitions now come from the profile session ledger; anomaly remains uninstrumented.
+    assert 'ANOMALY_NOT_INSTRUMENTED' in body['quality']['reason_codes'] and 'SESSION_NOT_INSTRUMENTED' not in body['quality']['reason_codes']
     assert all(i['kind']=='status' for i in body['data'])
     times=[i['source_timestamp'] for i in body['data']]
     assert times==sorted(times)

@@ -1,4 +1,8 @@
-"""Read-only Kubernetes client, bounded caches, and PostgreSQL collector leadership."""
+"""Kubernetes client, bounded caches, and PostgreSQL collector leadership.
+
+Collection is read-only. The only write is the profile controller's Pod label patch (routing spec §4.5),
+which runs only when OBS_PROFILE_ACTUATION=pod_label.
+"""
 
 import asyncio
 import copy
@@ -8,6 +12,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from kubernetes_asyncio import client, config, watch
 from kubernetes_asyncio.client.exceptions import ApiException
@@ -57,7 +62,7 @@ CRD_ALLOWLIST = {
     "configurations.serving.knative.dev",
 }
 LABELS = {"gpuorc.io/workload-id", "gpuorc.io/run-id", "gpuorc.io/slo-class", "gpuorc.io/primary-type",
-          "gpuorc.io/platform-type", "gpuorc.io/collect-mode", "app.kubernetes.io/name",
+          "gpuorc.io/platform-type", "gpuorc.io/collect-mode", "gpuorc.io/profile-session", "app.kubernetes.io/name",
           "app.kubernetes.io/part-of", "app", "controller-revision-hash",
           # GPU Operator node labels published through the KSM label allowlist.
           "nvidia.com/gpu.present", "nvidia.com/gpu.workload.config", "nvidia.com/gpu.product", "nvidia.com/gpu.count",
@@ -147,6 +152,10 @@ class KubernetesAPI:
             _preload_content=False, _return_http_data_only=True, _request_timeout=(settings.BACKEND_TIMEOUT_SECONDS, (timeout_seconds or 0) + settings.BACKEND_TIMEOUT_SECONDS))
         if not _preload_content:
             return response
+        return await self._read(response)
+
+    @staticmethod
+    async def _read(response):
         try:
             data = bytearray()
             async for chunk in response.content.iter_chunked(16384):
@@ -156,6 +165,20 @@ class KubernetesAPI:
             return json.loads(data)
         finally:
             response.close()
+
+    async def pod(self, namespace: str, name: str, operations: "list[dict] | None" = None) -> dict:  # `list` is shadowed above
+        """GET a Pod, or apply a JSON Patch to it when operations are given."""
+        headers = {"Accept": "application/json"}
+        if operations is not None:
+            headers["Content-Type"] = "application/json-patch+json"
+        response = await self.api.call_api(f"/api/v1/namespaces/{quote(namespace, safe='')}/pods/{quote(name, safe='')}",
+            "PATCH" if operations is not None else "GET", header_params=headers, body=operations, auth_settings=["BearerToken"],
+            response_types_map={"200": "object"}, _preload_content=False, _return_http_data_only=True,
+            _request_timeout=settings.BACKEND_TIMEOUT_SECONDS)
+        if not 200 <= response.status <= 299:
+            response.close()
+            raise ApiException(status=response.status, reason="Kubernetes Pod request failed")
+        return await self._read(response)
 
     async def stream(self, resource: Resource, version: str):
         async with watch.Watch(return_type="object") as events:

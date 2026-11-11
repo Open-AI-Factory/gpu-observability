@@ -171,6 +171,15 @@ class LifecycleStore:
                 WHERE a.cluster_uid=:cluster AND a.namespace_uid=:namespace AND a.allocation_id<=:allocation_max
                     AND rel.relation_id<=:relation_max AND a.observed_at<=:captured AND rel.observed_at<=:captured
                     AND (a.run_id IS NULL OR a.run_id=r.run_id) AND (a.workload_id IS NULL OR a.workload_id=r.workload_id)''')
+        if 'session' in signals:
+            # Session transitions from the profile session ledger; open sessions contribute only reached transitions.
+            clauses.append('''SELECT 'session' AS kind,'session:'||s.session_id||':'||t.phase AS event_id,t.at AS source_timestamp,
+                t.at AS observed_at,CAST(0 AS bigint) AS sequence,
+                jsonb_build_object('profiling_session_id',s.session_id,'run_id',s.run_id,'transition',t.phase,'mode',s.mode,
+                    'trigger_source',s.trigger_source,'stop_reason',CASE WHEN t.phase NOT IN ('requested','active') THEN s.stop_reason END) AS payload
+                FROM profile_sessions s JOIN runs r ON r.run_id=s.run_id
+                CROSS JOIN LATERAL (VALUES ('requested',s.created_at),('active',s.started_at),(s.state,s.ended_at)) AS t(phase,at)
+                WHERE s.cluster_uid=:cluster AND s.namespace_uid=:namespace AND t.at IS NOT NULL AND t.at<=CAST(:captured AS timestamptz)''')
         if not clauses:
             return [], None
         with self.store.database.transaction() as connection:
@@ -212,6 +221,14 @@ class LifecycleStore:
             cursor['after'] = [last['source_timestamp'].isoformat(), last['observed_at'].isoformat(), last['event_id']]
             next_cursor = encode(cursor)
         return [item(r) for r in rows], next_cursor
+
+
+def active_session(database, cluster, run_id):
+    """Latest active profile session of a run (Profiling = Running and an active M3 session)."""
+    with database.transaction() as connection:
+        row = connection.execute(text('''SELECT session_id,mode FROM profile_sessions WHERE cluster_uid=:cluster AND run_id=:run
+            AND state='active' AND expires_at>now() ORDER BY created_at DESC LIMIT 1'''), {'cluster': cluster, 'run': run_id}).mappings().first()
+    return dict(row) if row else None
 
 
 def transition(row):
