@@ -13,6 +13,7 @@ from app.schemas.errors import ApiError
 
 LABELS = {"cluster_id", "node_name", "gpu_uuid", "gpu_vendor", "gpu_model", "namespace", "gpu_instance_id", "entity_scope", "UUID", "Hostname", "GPU_I_ID", "GPU_I_UUID", "resource", "node", "job"}
 LABELS.update({'pod', 'container', 'model_name', 'finished_reason', 'engine', 'cpu', 'mode', 'instance', 'queue_name', 'nodename'})
+LABELS.update({'phase', 'src_node', 'reason'})
 
 
 def selector(names: list[str], labels: dict[str, str] | None = None) -> str:

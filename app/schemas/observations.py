@@ -18,7 +18,7 @@ class ObservationQuality(BaseModel):
 
 class Observation(BaseModel):
     schema_version: Literal['gpuorc.observation.v1']
-    domain: Literal['gpu', 'node', 'ai_runtime', 'scheduler']
+    domain: Literal['gpu', 'node', 'network', 'ai_runtime', 'scheduler']
     resource: dict[str, str | None]
     workload_id: str | None
     run_id: str | None

@@ -10,6 +10,11 @@ from app.schemas.errors import ApiError
 from app.services.gpus import GPUService, Snapshot, cluster_uid, iso
 
 NODE_NAME_PATTERN = r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+NODE_GPU_LABELS = (
+    "nvidia.com/gpu.present", "nvidia.com/gpu.workload.config", "nvidia.com/gpu.product", "nvidia.com/gpu.count",
+    "nvidia.com/gpu.memory", "nvidia.com/mig.capable", "nvidia.com/mig.strategy", "nvidia.com/mig.config",
+    "nvidia.com/mig.config.state", "nvidia.com/gpu.sharing-strategy", "nvidia.com/gpu.replicas", "nvidia.com/mps.capable",
+)
 
 
 def quantity(raw) -> int | float | None:
@@ -43,6 +48,21 @@ def number(sample: dict) -> float | None:
 def unique(values):
     values = set(values)
     return next(iter(values)) if len(values) == 1 else None
+
+
+def gpu_labels(rows: list[dict], watch: dict | None) -> dict[str, str]:
+    """GPU Operator node labels: Watch metadata first, else KSM kube_node_labels (label allowlist)."""
+    watched = (watch or {}).get("metadata", {}).get("labels", {})
+    published = {}
+    for sample in rows:
+        if sample["metric"].get("__name__") == "kube_node_labels" and number(sample) == 1:
+            published.update({key: value for key, value in sample["metric"].items() if key.startswith("label_") and value})
+    result = {}
+    for key in NODE_GPU_LABELS:
+        value = watched.get(key) or published.get("label_" + re.sub(r"[^a-zA-Z0-9_]", "_", key))
+        if value:
+            result[key] = value
+    return result
 
 
 def is_gpu_resource(resource: str) -> bool:
@@ -146,6 +166,7 @@ def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
             "gpu_resources": gpu_resources, "gpu_vendors": sorted(vendors), "capability_profile": profile,
             "capability_profiles": sorted(set(profiles) | ({override} if override else set())),
             "driver_versions": {"nvidia": sorted({gpu["driver_version"] for gpu in physical if gpu["driver_version"]})},
+            "gpu_labels": gpu_labels(rows, watch),
             "identity_source": "kubernetes_uid" if uid else "ksm_node_name", "identity_status": "EXACT" if uid else "DERIVED",
             "source": "kubernetes" if watch else "kube-state-metrics", "as_of": iso(snapshot.observed_at),
             "observed_at": iso(snapshot.observed_at),

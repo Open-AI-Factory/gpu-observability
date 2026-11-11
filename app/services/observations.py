@@ -40,7 +40,8 @@ def parse_filters(raw, allowed):
 
 def canonical(labels, domain):
     aliases = {'gpu_uuid': ('UUID', 'gpu_uuid'), 'node_name': ('Hostname', 'node_name', 'node', 'nodename'),
-               'gpu_instance_id': ('GPU_I_ID', 'gpu_instance_id', 'GPU_I_UUID'), 'queue': ('queue_name', 'queue')}
+               'gpu_instance_id': ('GPU_I_ID', 'gpu_instance_id', 'GPU_I_UUID'), 'queue': ('queue_name', 'queue'),
+               'source_node': ('src_node',), 'target_node': ('node',)}
     output = {'cluster_id': settings.PROMETHEUS_CLUSTER_ID or cluster_uid()}
     for name in DIMENSIONS[domain]:
         for candidate in aliases.get(name, (name,)):
@@ -281,9 +282,9 @@ class Observations:
         if bounds is not None and len(bounds) > 64:
             raise ApiError(429, 'SERIES_LIMIT_EXCEEDED', 'select at most 64 resource identities')
         labels = cluster_labels()
-        native_labels = {'node_name': 'node_name', 'queue': 'queue_name'}
+        native_labels = {'node_name': 'node_name', 'queue': 'queue_name', 'source_node': 'src_node'}
         for key, value in filters.items():
-            if key not in {'cluster_id','gpu_uuid','gpu_instance_id','entity_scope','node_name'}:
+            if key not in {'cluster_id','gpu_uuid','gpu_instance_id','entity_scope','node_name','target_node'}:
                 labels[native_labels.get(key,key)] = value
         def selectors(native):
             def raw_selector(values):
@@ -299,6 +300,8 @@ class Observations:
                     return []
                 return [raw_selector({**labels, 'namespace': ns, 'pod': pod}) for ns,pod in sorted({(ns,pod) for ns,pod,_ in bounds})
                         if all(key not in {'namespace','pod'} or value == {'namespace':ns,'pod':pod}[key] for key,value in filters.items())]
+            if domain == 'network':
+                return [raw_selector({**labels, 'job': settings.RTT_PROBE_JOB, **({'phase': 'rtt'} if native == 'probe_icmp_duration_seconds' else {})})]
             return [raw_selector(labels)]
         terms, time_terms, count_terms = [], [], []
         for metric in selected:
@@ -319,6 +322,11 @@ class Observations:
                     info = f'(({info} == 1) and (time() - timestamp({info}) <= 60))'
                     value = f'({value} * on (job,instance) group_left (nodename) {info})'
                     source_time = f'({source_time} * on (job,instance) group_left (nodename) {info})'
+                elif domain == 'network':
+                    # The probe target is a node InternalIP; resolve it to the node name through kube_node_info.
+                    info = 'max by (internal_ip, node) (' + selector(['kube_node_info'], cluster_labels()) + ')'
+                    value, source_time = (f'(label_replace({term}, "internal_ip", "$1", "instance", "([^:]+)(?::[0-9]+)?") * on (internal_ip) group_left (node) {info})'
+                                          for term in (value, source_time))
                 terms.append(f'label_replace({value}, "metric_name", {json.dumps(native)}, "", "")')
                 time_terms.append(f'label_replace({source_time}, "metric_name", {json.dumps(native)}, "", "")')
         rows, times, available = [], [], True

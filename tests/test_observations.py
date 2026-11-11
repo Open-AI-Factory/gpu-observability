@@ -315,3 +315,17 @@ def test_loki_gateway_readiness_fallback_is_a_bounded_read():
             assert result=={'available':True,'method':'read_query_probe','reasons':['READINESS_ENDPOINT_NOT_EXPOSED']}
     asyncio.run(check())
     assert len(calls)==2
+
+
+def test_network_rtt_resolves_probe_target_to_node(observation_api):
+    client,admin,viewer,_,_,now,c,params=observation_api
+    c['rows']=[{'metric':{'__name__':'probe_icmp_duration_seconds','src_node':'node-a','node':'node-b','instance':'10.0.0.2','job':'gpuorc-rtt','phase':'rtt'},'value':'0.0004'}]
+    r=client.get('/api/v1/observations',params={**params,'domain':'network','standard_name':'node_network_rtt_seconds','filters':'{"target_node":"node-b"}'},headers=admin)
+    assert r.status_code==200,r.text
+    record=r.json()['data'][0]
+    assert record['resource']=={'cluster_id':'cluster-test','source_node':'node-a','target_node':'node-b'}
+    assert record['metrics'][0]['value']==0.0004 and record['metrics'][0]['unit']=='s' and record['metrics'][0]['entity_scope']=='node_pair'
+    query=c['calls'][-1].url.params['query']
+    assert 'group_left (node)' in query and 'job="gpuorc-rtt"' in query and 'phase="rtt"' in query
+    assert client.get('/api/v1/observations',params={**params,'domain':'network','filters':'{"target_node":"node-c"}'},headers=admin).json()['data']==[]
+    assert client.get('/api/v1/observations',params={**params,'domain':'network'},headers=viewer).status_code==403

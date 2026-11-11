@@ -136,6 +136,7 @@ class NodeRecord(BaseModel):
     capability_profile: str
     capability_profiles: list[str]
     driver_versions: dict[str, list[str]]
+    gpu_labels: dict[str, str] = Field(default_factory=dict, description="NVIDIA GPU Operator node labels, original key names")
     identity_source: str
     identity_status: str
     source: str

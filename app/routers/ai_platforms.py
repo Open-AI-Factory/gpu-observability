@@ -32,7 +32,7 @@ def capabilities(request: Request, response: Response, cluster_id: str | None = 
 @router.get("/observations", response_model=Envelope[list[Observation]])
 async def observations(
     request: Request,
-    domain: str | None = Query(None, pattern="^(ai_runtime|gpu|node|scheduler)$"),
+    domain: str | None = Query(None, pattern="^(ai_runtime|gpu|node|network|scheduler)$"),
     standard_name: list[QueryItem] | None = Query(None, max_length=64),
     dimensions: list[QueryItem] | None = Query(None, max_length=64),
     filters: str | None = Query(None, max_length=4096),

@@ -57,7 +57,12 @@ CRD_ALLOWLIST = {
     "configurations.serving.knative.dev",
 }
 LABELS = {"gpuorc.io/workload-id", "gpuorc.io/run-id", "gpuorc.io/slo-class", "gpuorc.io/primary-type",
-          "gpuorc.io/platform-type", "gpuorc.io/collect-mode", "app.kubernetes.io/name", "app.kubernetes.io/part-of", "app", "controller-revision-hash"}
+          "gpuorc.io/platform-type", "gpuorc.io/collect-mode", "app.kubernetes.io/name",
+          "app.kubernetes.io/part-of", "app", "controller-revision-hash",
+          # GPU Operator node labels published through the KSM label allowlist.
+          "nvidia.com/gpu.present", "nvidia.com/gpu.workload.config", "nvidia.com/gpu.product", "nvidia.com/gpu.count",
+          "nvidia.com/gpu.memory", "nvidia.com/mig.capable", "nvidia.com/mig.strategy", "nvidia.com/mig.config",
+          "nvidia.com/mig.config.state", "nvidia.com/gpu.sharing-strategy", "nvidia.com/gpu.replicas", "nvidia.com/mps.capable"}
 
 
 def pick(value, keys):

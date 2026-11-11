@@ -46,6 +46,8 @@ if not isinstance(NODE_CAPABILITY_PROFILES, dict) or any(not isinstance(node, st
 PASSTHROUGH_RESOURCES = tuple(filter(None, os.getenv("OBS_PASSTHROUGH_RESOURCES", "").split(",")))
 TOPOLOGY_SNAPSHOT_PATH = os.getenv("OBS_TOPOLOGY_SNAPSHOT_PATH", "")
 TOPOLOGY_MAX_AGE_SECONDS = int(os.getenv("OBS_TOPOLOGY_MAX_AGE_SECONDS", "86400"))
+# Blackbox ICMP probe job for node-to-node RTT. The target instance is a node InternalIP.
+RTT_PROBE_JOB = os.getenv("OBS_RTT_PROBE_JOB", "gpuorc-rtt")
 
 # --- paging --------------------------------------------------------------------
 PAGE_LIMIT_DEFAULT = int(os.getenv("OBS_PAGE_LIMIT_DEFAULT", "50"))
