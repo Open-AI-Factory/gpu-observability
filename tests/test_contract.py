@@ -172,7 +172,8 @@ def test_review_as_of_query_rejects_invalid_or_naive_time(path):
         headers = bearer(login("admin", "admin"))
         for value in ("not-a-time", "2026-09-09T00:00:00", "1788912000"):
             assert client.get("/api/v1" + path, params={"as_of": value}, headers=headers).status_code == 400
-        expected = 503 if path == '/workloads/w' else 501
+        # Implemented routes reach their missing metadata/telemetry backend; planned skeletons stay 501.
+        expected = 503 if path in {'/workloads/w', '/gpus/GPU-a/instances'} else 501
         assert client.get("/api/v1" + path, params={"as_of": "2026-09-09T09:00:00+09:00"}, headers=headers).status_code == expected
 
 

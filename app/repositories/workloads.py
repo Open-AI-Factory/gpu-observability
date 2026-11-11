@@ -360,6 +360,7 @@ class WorkloadStore:
                 WHERE a.cluster_uid=:cluster AND r.workload_id=ANY(:ids)
                     AND (CAST(:run AS text) IS NULL OR r.run_id=:run OR r.data->>'identity_alias_for'=:run)
                     AND (a.run_id IS NULL OR a.run_id=r.run_id) AND (a.workload_id IS NULL OR a.workload_id=r.workload_id)
+                    AND (:admin OR a.source IN ('podresources','operator_verified'))
                     AND (:admin OR EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb))
                         AS g(namespace_uid text,valid_from timestamptz)
                         WHERE g.namespace_uid=r.namespace_uid AND g.valid_from<=r.submitted_at))

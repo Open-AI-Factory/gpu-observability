@@ -6,6 +6,7 @@ from app.schemas.envelope import Envelope, envelope
 from app.schemas.resources import ClusterRecord, GPUSummary, NodeRecord
 from app import settings
 from app.deps.params import Page, page
+from app.services import allocations
 from app.services.gpus import GPUService, absent, cluster_uid, get_gpu_service
 from app.services.infrastructure import cluster_record, node_records, quality
 
@@ -41,10 +42,14 @@ async def gpu_summary(cluster_id: str, request: Request, service: GPUService = D
     total = len(physical) if physical else None
     passthrough = [row["resource_count"] for row in inventory if row["gpu_uuid"] is None]
     resource_total = sum(passthrough) if settings.PASSTHROUGH_RESOURCES and "ksm" in snapshot.parts and all(value is not None for value in passthrough) else None
+    current, available = await allocations.current(request, service)
+    # A physical GPU with any current whole or partition allocation counts as allocated.
+    allocated = len(known & current.keys()) if available and total is not None else None
+    allocation_quality = {"availability": "degraded", "missing_reason": None} if allocated is not None else absent("collector_unavailable" if not service.tenant_scoped else "not_instrumented")
     data = {
         "cluster_uid": uid,
         "total_gpus": total,
-        "allocated_gpus": None, "available_gpus": None,
+        "allocated_gpus": allocated, "available_gpus": total - allocated if allocated is not None else None,
         "faulted_gpus": len(known & faults) if "alerts" in snapshot.parts and total is not None else None,
         "avg_utilization_ratio": sum(values) / len(values) if values else None,
         "utilization_window": "instant",
@@ -57,13 +62,15 @@ async def gpu_summary(cluster_id: str, request: Request, service: GPUService = D
             "passthrough_resource": resource_total,
         },
         "field_quality": {
-            "allocated_gpus": absent(), "available_gpus": absent(),
+            "allocated_gpus": allocation_quality, "available_gpus": allocation_quality,
             "total_gpus": {"availability": "available" if total is not None else "absent", "missing_reason": None if total is not None else ("not_exposed" if "dcgm" in snapshot.parts else "collector_unavailable")},
             "faulted_gpus": {"availability": "available" if "alerts" in snapshot.parts and total is not None else "absent", "missing_reason": None if "alerts" in snapshot.parts and total is not None else "collector_unavailable"},
             "avg_utilization_ratio": {"availability": "available" if values and len(values) == len(physical) else ("degraded" if values else "absent"), "missing_reason": None if values else "not_exposed"},
         },
     }
-    return envelope(data, request=request, status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"NOT_INSTRUMENTED"}), sources=["dcgm", "kube-state-metrics", "prometheus_rule"])
+    reasons = snapshot.reasons | {"NOT_INSTRUMENTED"} | ({"ALLOCATION_IDENTITY_DERIVED"} if allocated is not None else set())
+    return envelope(data, request=request, status="stale" if snapshot.stale else "partial", reason_codes=sorted(reasons),
+                    sources=["dcgm", "kube-state-metrics", "prometheus_rule"] + (["metadata"] if allocated is not None else []))
 
 
 @router.get("/{cluster_id}/nodes", response_model=Envelope[list[NodeRecord]], response_model_exclude_unset=True)

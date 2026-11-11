@@ -33,6 +33,7 @@ PLATFORMS = {
 }
 PRODUCTS = {'CapabilitySnapshot','ResourceSnapshot','PerformanceProfile','TopologyGraph','RuntimeFeedback','QueueAllocationLedger','DataQuality'}
 SIGNALS = {'metrics','events','logs','profiles'}
+SCHEMA_REVISION = '0004'
 
 
 def quality_row(source, checked, available, *, observed=None, reasons=()):
@@ -77,7 +78,7 @@ class QualityCache:
 
     def metadata(self):
         with self.database.transaction() as connection:
-            if connection.scalar(text('SELECT version_num FROM alembic_version')) != '0003':
+            if connection.scalar(text('SELECT version_num FROM alembic_version')) != SCHEMA_REVISION:
                 raise ApiError(503,'BACKEND_UNAVAILABLE','metadata schema revision is not current')
             params = {'cluster':settings.CLUSTER_UID}
             size = connection.scalar(text("SELECT coalesce(sum(octet_length(data::text)),0) FROM resource_objects WHERE cluster_uid=:cluster AND deleted_at IS NULL AND (resource IN ('nodes','pods','customresourcedefinitions') OR resource LIKE '%.%')"),params)
@@ -120,7 +121,7 @@ class QualityCache:
             rows.append({**quality_row(name,now,probe['available'],observed=now,reasons=probe['reasons']),
                          'evidence_level':probe['method']})
         for c in checkpoints:
-            rows.append(quality_row('kubernetes/'+c['source'],now,c['available'] and c['synced'],
+            rows.append(quality_row('gpu-allocations' if c['source']=='gpu_allocations' else 'kubernetes/'+c['source'],now,c['available'] and c['synced'],
                 observed=c['observed_at'].timestamp() if c['observed_at'] else None,
                 reasons=([c['reason_code']] if c['reason_code'] else [])+(['HISTORY_GAP'] if c['gap_since'] else [])))
         required = [c for c in checkpoints if c['source'] in {'pods','namespaces','nodes','customresourcedefinitions'}]
@@ -175,7 +176,7 @@ class QualityCache:
         for row in result['rows']:
             if row['freshness_seconds'] is not None:
                 row['freshness_seconds'] += elapsed
-            threshold = 120 if row['source'] in {'postgresql','tsdb','loki','pyroscope','prometheus-targets','kubernetes','metadata-snapshot'} or row['source'].startswith('kubernetes/') else 60 if row['source'] in {'dcgm','node-exporter','kubevirt'} else 30
+            threshold = 120 if row['source'] in {'postgresql','tsdb','loki','pyroscope','prometheus-targets','kubernetes','metadata-snapshot','gpu-allocations'} or row['source'].startswith('kubernetes/') else 60 if row['source'] in {'dcgm','node-exporter','kubevirt'} else 30
             if row['availability']=='available' and row['freshness_seconds'] is not None and row['freshness_seconds'] > threshold:
                 row.update(availability='degraded',missing_reason='stale',reason_codes=sorted(set(row['reason_codes']) | {'SOURCE_STALE'}))
             if elapsed > 120:

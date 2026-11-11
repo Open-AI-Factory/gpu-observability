@@ -48,6 +48,10 @@ TOPOLOGY_SNAPSHOT_PATH = os.getenv("OBS_TOPOLOGY_SNAPSHOT_PATH", "")
 TOPOLOGY_MAX_AGE_SECONDS = int(os.getenv("OBS_TOPOLOGY_MAX_AGE_SECONDS", "86400"))
 # Blackbox ICMP probe job for node-to-node RTT. The target instance is a node InternalIP.
 RTT_PROBE_JOB = os.getenv("OBS_RTT_PROBE_JOB", "gpuorc-rtt")
+# DCGM exporter decoration -> Pod UID allocation intervals. 0 disables the sync.
+ALLOCATION_SYNC_SECONDS = int(os.getenv("OBS_ALLOCATION_SYNC_SECONDS", "30"))
+if ALLOCATION_SYNC_SECONDS < 0:
+    raise ValueError("OBS_ALLOCATION_SYNC_SECONDS must be >= 0")
 
 # --- paging --------------------------------------------------------------------
 PAGE_LIMIT_DEFAULT = int(os.getenv("OBS_PAGE_LIMIT_DEFAULT", "50"))

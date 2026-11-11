@@ -4,6 +4,7 @@ from app.schemas.envelope import Envelope, envelope
 from app.schemas.errors import ApiError
 from app.schemas.resources import GPURecord, NodeRecord
 from app.deps.params import Page, page
+from app.services import allocations
 from app.services.gpus import GPUService, cluster_uid, get_gpu_service
 from app.services.infrastructure import NODE_NAME_PATTERN, find_node, node_records, quality
 from app import settings
@@ -41,6 +42,9 @@ async def node_gpus(request: Request, cluster_id: str, node_name: str = Path(...
     if service.tenant_scoped and node_name not in {row['node_name'] for row in inventory}:
         raise ApiError(403, 'TENANT_ACCESS_DENIED', 'resource is outside the verified tenant scope')
     find_node(node_records(service, snapshot), node_name, snapshot)
-    rows = [{k: v for k, v in row.items() if k != "metrics"} for row in inventory if row["node_name"] == node_name]
+    current, available = await allocations.current(request, service)
+    rows = [{k: v for k, v in row.items() if k != "metrics"} | ({"allocation": allocations.field(current.get(row["gpu_uuid"], []), True)} if available and row["gpu_uuid"] else {})
+            for row in inventory if row["node_name"] == node_name]
     offset = (paging.page - 1) * paging.limit
-    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), page=paging.page, limit=paging.limit, status="stale" if snapshot.stale else "partial", reason_codes=sorted(snapshot.reasons | {"NOT_INSTRUMENTED"}), sources=["dcgm", "kube-state-metrics"])
+    reasons = snapshot.reasons | {"NOT_INSTRUMENTED"} | ({"ALLOCATION_IDENTITY_DERIVED"} if available else set())
+    return envelope(rows[offset:offset + paging.limit], request=request, total=len(rows), page=paging.page, limit=paging.limit, status="stale" if snapshot.stale else "partial", reason_codes=sorted(reasons), sources=["dcgm", "kube-state-metrics"])

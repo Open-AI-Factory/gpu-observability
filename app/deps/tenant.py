@@ -67,6 +67,7 @@ def gpu_grants(request: Request, access: Access) -> dict[str, dict]:
             WHERE a.cluster_uid=:cluster AND a.namespace_uid=ANY(:namespaces)
                 AND a.partition_id='' AND a.mig_uuid IS NULL AND a.valid_time @> :now
                 AND a.evidence_ref<>'' AND a.observed_at>=:fresh
+                AND a.source IN ('podresources','operator_verified')
                 AND NOT EXISTS (SELECT 1 FROM gpu_allocations other WHERE other.cluster_uid=a.cluster_uid
                     AND other.gpu_uuid=a.gpu_uuid AND other.allocation_id<>a.allocation_id
                     AND other.valid_time && a.valid_time)

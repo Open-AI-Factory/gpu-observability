@@ -64,6 +64,42 @@ class PCIeLink(BaseModel):
     width_below_max: bool | None = Field(description="Current width below the maximum. Generation is not compared because it can drop at idle")
 
 
+class AllocationEntry(BaseModel):
+    partition_id: str
+    mig_uuid: str | None
+    pod_uid: str
+    namespace_uid: str
+    namespace: str | None
+    pod_name: str | None
+    container_name: str
+    resource_name: str
+    workload_id: str | None
+    run_id: str | None
+    valid_from: datetime
+    valid_to: datetime | None = None
+    observed_at: datetime
+    source: Literal["podresources", "operator_verified", "dcgm_podresources"]
+    identity_status: Literal["EXACT", "DERIVED"] = Field(description="DERIVED: exporter Pod name resolved to a live Pod UID at the sample time")
+    evidence_ref: str
+
+
+class AllocationField(FieldQuality):
+    state: Literal["allocated", "unallocated"] | None = None
+    current: list[AllocationEntry] = Field(default_factory=list)
+
+
+class GPUInstance(BaseModel):
+    gpu_uuid: str
+    gpu_instance_id: str
+    mig_uuid: str | None
+    profile: str | None
+    node_name: str | None
+    allocation: AllocationField
+    generation: int | None = None
+    valid_from: datetime | None = None
+    field_quality: dict[str, FieldQuality]
+
+
 class GPURecord(BaseModel):
     cluster_uid: str
     gpu_uuid: str | None = Field(description="Physical GPU UUID; null for an extended resource count. MIG detail retains its parent GPU UUID")
@@ -80,7 +116,7 @@ class GPURecord(BaseModel):
     entity_scope: str
     capability_profile: str
     status: str
-    allocation: FieldQuality
+    allocation: AllocationField
     identity_source: str
     identity_status: str
     source: str

@@ -15,7 +15,7 @@ def test_migration_is_repeatable_and_foreign_keys_are_enforced(database):
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
         assert len(inspect(connection).get_table_names()) == 13  # 12 tables and alembic_version.
-    assert database.check() == "0003"
+    assert database.check() == "0004"
     with pytest.raises(IntegrityError):
         with database.engine.begin() as connection:
             connection.execute(text("INSERT INTO source_checkpoints(cluster_uid,source) VALUES ('unknown','pods')"))

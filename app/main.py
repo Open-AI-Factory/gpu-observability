@@ -16,6 +16,7 @@ from app import settings
 from app.adapters.kube import KubeCollector, KubernetesAPI
 from app.adapters.loki import Loki
 from app.adapters.tsdb import TSDB
+from app.services.allocations import AllocationCollector
 from app.services.gpus import GPUService
 from app.repositories.database import Database
 from app.repositories.resources import ResourceStore
@@ -66,13 +67,15 @@ async def lifespan(app: FastAPI):
         app.state.loki = Loki(loki_client)
         app.state.gpus = GPUService(app.state.tsdb, app.state.nodes)
         app.state.quality = QualityCache(app.state.database, app.state.tsdb, loki_client, pyroscope_client)
-        app.state.quality.start()
-        app.state.collector.start()
+        app.state.allocations = AllocationCollector(app.state.database, app.state.tsdb)
+        workers = (app.state.quality, app.state.collector, app.state.allocations)
+        for worker in workers:
+            worker.start()
         try:
             yield
         finally:
-            await app.state.quality.stop()
-            await app.state.collector.stop()
+            for worker in workers:
+                await worker.stop()
 
 
 app = FastAPI(
