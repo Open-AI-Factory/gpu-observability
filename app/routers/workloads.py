@@ -206,8 +206,3 @@ def log_fingerprints(
     paging: CursorPage = Depends(cursor_page),
 ) -> Envelope:
     not_implemented("workloads.log_fingerprints")
-
-
-@router.get("/{workload_id}/ai-runtime", response_model=Envelope, openapi_extra=PLANNED)
-def ai_runtime(workload_id: str, as_of: datetime | None = Depends(at_time)) -> Envelope:
-    not_implemented("workloads.ai_runtime")

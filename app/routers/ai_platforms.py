@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from app.deps.params import CursorPage, QueryItem, TimeRange, TimeWindow, cursor_page, time_range, time_window
+from app.deps.params import CursorPage, QueryItem, TimeRange, cursor_page, time_range
 from app.schemas.envelope import Envelope, envelope
-from app.schemas.errors import ApiError, PLANNED, not_implemented
+from app.schemas.errors import ApiError
 from app.deps.tenant import Access, get_access
 from app.schemas.observations import Observation, PlatformCapability
 from app.services.observations import Observations
@@ -47,13 +47,3 @@ async def observations(
         dimensions, group_by, filters, workload_id, run_id, paging)
     return envelope(rows, request=request, status='partial' if reasons else 'available', reason_codes=sorted(reasons),
         sources=['metadata','tsdb'] if workload_id or not access.admin else ['tsdb'], next_cursor=following, total=total, limit=paging.limit)
-
-
-@router.get("/training/jobs/{workload_id}/progress", response_model=Envelope, openapi_extra=PLANNED)
-def training_progress(workload_id: str, run_id: str | None = None) -> Envelope:
-    not_implemented("training.progress (workload SDK adapter)")
-
-
-@router.get("/inference/models/saturation", response_model=Envelope, openapi_extra=PLANNED)
-def inference_saturation(model_name: str = Query(..., min_length=1, max_length=1024), cluster_id: str | None = None, signature: str | None = None, profile_version: str | None = None, window: TimeWindow = Depends(time_window)) -> Envelope:
-    not_implemented("inference.saturation")

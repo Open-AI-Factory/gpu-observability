@@ -76,7 +76,7 @@ def test_planned_operations_keep_explicit_http_semantics():
     with TestClient(app) as client:
         headers = bearer(login("admin", "admin"))
         response = client.get("/api/v1/inference/models/saturation", params={"model_name": "org/model:revision"}, headers=headers)
-        assert response.status_code == 501
+        assert response.status_code == 503  # implemented; cluster identity is not configured in this test
         assert client.post("/api/v1/profile-sessions/ps-test:stop", headers=headers).status_code == 503
         assert client.post("/api/v1/scheduler/profiles:resolve", json={}, headers=headers).status_code in {422, 501}
         assert client.delete("/api/v1/profile-sessions/ps-test", headers=headers).status_code == 405
@@ -174,7 +174,7 @@ def test_review_as_of_query_rejects_invalid_or_naive_time(path):
         for value in ("not-a-time", "2026-09-09T00:00:00", "1788912000"):
             assert client.get("/api/v1" + path, params={"as_of": value}, headers=headers).status_code == 400
         # Implemented routes reach their missing metadata/telemetry backend; planned skeletons stay 501.
-        expected = 503 if path in {'/workloads/w', '/gpus/GPU-a/instances'} else 501
+        expected = 503 if path in {'/workloads/w', '/workloads/w/ai-runtime', '/gpus/GPU-a/instances'} else 501
         assert client.get("/api/v1" + path, params={"as_of": "2026-09-09T09:00:00+09:00"}, headers=headers).status_code == expected
 
 
