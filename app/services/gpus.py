@@ -164,19 +164,29 @@ class GPUService:
             if capability not in settings.CAPABILITY_PROFILES:
                 capability = "unmeasured"
             metrics = normalize(snapshot.rows("dcgm"), snapshot.rows("timestamps"), catalog, gpu, capability)
-            memory_metrics = [r for r in metrics if r["entity_scope"] == "physical_gpu" and r["standard_name"] in {"gpu_framebuffer_free_bytes", "gpu_framebuffer_used_bytes", "gpu_framebuffer_reserved_bytes"}]
+            memory_metrics = [r for r in metrics if r["entity_scope"] == "physical_gpu" and r["standard_name"] in {"gpu_framebuffer_free_bytes", "gpu_framebuffer_used_bytes", "gpu_framebuffer_reserved_bytes", "gpu_framebuffer_total_bytes"}]
             memory = {r["standard_name"]: r["value"] for r in memory_metrics if r["availability"] == "available"}
             memory_parts = [memory.get("gpu_framebuffer_" + kind + "_bytes") for kind in ("free", "used", "reserved")]
             index_raw = unique("gpu")
             gpu_index = nonnegative_int64(index_raw)
             integer_parts = [nonnegative_int64(value) for value in memory_parts]
-            memory_total = nonnegative_int64(sum(integer_parts)) if all(value is not None for value in integer_parts) else None
+            reported_total = memory.get("gpu_framebuffer_total_bytes")
+            # DCGM FB_TOTAL (field 250) is authoritative; the free+used+reserved sum is the fallback.
+            memory_total = nonnegative_int64(reported_total) if reported_total is not None else \
+                nonnegative_int64(sum(integer_parts)) if all(value is not None for value in integer_parts) else None
             invalid_index = index_raw is not None and gpu_index is None
             invalid_memory = (
                 any("INVALID_SAMPLE" in row["reason_codes"] for row in memory_metrics)
-                or any(raw is not None and value is None for raw, value in zip(memory_parts, integer_parts))
-                or (all(value is not None for value in integer_parts) and memory_total is None)
+                or (reported_total is not None and memory_total is None)
+                or (reported_total is None and any(raw is not None and value is None for raw, value in zip(memory_parts, integer_parts)))
+                or (reported_total is None and all(value is not None for value in integer_parts) and memory_total is None)
             )
+            link = {r["standard_name"]: r["value"] for r in metrics if r["entity_scope"] == "physical_gpu" and r["availability"] == "available"
+                    and r["standard_name"].startswith("gpu_pcie_") and r["standard_name"].endswith(("_generation", "_width"))}
+            pcie_link = {key: nonnegative_int64(link.get("gpu_pcie_" + key)) for key in ("link_generation", "link_width", "max_link_generation", "max_link_width")}
+            # Width only: the link generation can drop at idle for power saving. Reported, not judged as a fault.
+            pcie_link["width_below_max"] = pcie_link["link_width"] < pcie_link["max_link_width"] \
+                if None not in (pcie_link["link_width"], pcie_link["max_link_width"]) else None
             if invalid_index or invalid_memory:
                 reasons.add("INVALID_SAMPLE")
             rows.append({
@@ -189,10 +199,11 @@ class GPUService:
                 "capability_profile": capability, "status": "unknown", "allocation": absent(),
                 "identity_source": "dcgm_uuid", "identity_status": "EXACT", "source": "dcgm",
                 "as_of": iso(snapshot.observed_at), "observed_at": iso(snapshot.observed_at),
-                "metrics": metrics,
+                "metrics": metrics, "pcie_link": pcie_link,
                 "field_quality": {
                     "gpu_index": {"availability": "available" if gpu_index is not None else "absent", "missing_reason": None if gpu_index is not None else ("unmeasured" if invalid_index else "not_exposed")},
                     "memory_total_bytes": {"availability": "available" if memory_total is not None else "absent", "missing_reason": None if memory_total is not None else ("unmeasured" if invalid_memory else "not_exposed")},
+                    "pcie_link": {"availability": "available" if pcie_link["width_below_max"] is not None else "absent", "missing_reason": None if pcie_link["width_below_max"] is not None else "not_exposed"},
                 },
             })
         # KSM repeats across replicas; do not add replica values or invent UUIDs for a resource count.

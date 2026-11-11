@@ -1135,6 +1135,744 @@
           "missing_reason": "unmeasured"
         }
       }
+    },
+    {
+      "standard_name": "gpu_sm_active_ratio",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu",
+        "gpu_instance"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_PROF_SM_ACTIVE",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 1002,
+          "canonical_field": "DCGM_FI_PROF_SM_UTIL_RATIO",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "disabled_by_policy"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_sm_occupancy_ratio",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu",
+        "gpu_instance"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_PROF_SM_OCCUPANCY",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 1003,
+          "canonical_field": "DCGM_FI_PROF_SM_OCCUPANCY_RATIO",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "disabled_by_policy"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_framebuffer_total_bytes",
+      "unit": "By",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu",
+        "gpu_instance"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_FB_TOTAL",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 250,
+          "canonical_field": "DCGM_FI_DEV_FB_TOTAL",
+          "transform": 1048576
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_clock_event_reasons",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_CLOCKS_EVENT_REASONS",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 112,
+          "canonical_field": "DCGM_FI_DEV_CLOCKS_EVENT_REASONS",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_xid_last_error",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_XID_ERRORS",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 230,
+          "canonical_field": "DCGM_FI_DEV_XID_ERROR",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_pcie_max_link_generation",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_PCIE_MAX_LINK_GEN",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 235,
+          "canonical_field": "DCGM_FI_DEV_PCIE_MAX_LINK_GEN",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_pcie_max_link_width",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_PCIE_MAX_LINK_WIDTH",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 236,
+          "canonical_field": "DCGM_FI_DEV_PCIE_MAX_LINK_WIDTH",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_pcie_link_generation",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_PCIE_LINK_GEN",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 237,
+          "canonical_field": "DCGM_FI_DEV_PCIE_LINK_GEN",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_pcie_link_width",
+      "unit": "1",
+      "metric_type": "gauge",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_PCIE_LINK_WIDTH",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 238,
+          "canonical_field": "DCGM_FI_DEV_PCIE_LINK_WIDTH",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_power_violation_seconds_total",
+      "unit": "s",
+      "metric_type": "counter",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_POWER_VIOLATION",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 240,
+          "canonical_field": "DCGM_FI_DEV_POWER_VIOLATION",
+          "transform": 1e-09
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_thermal_violation_seconds_total",
+      "unit": "s",
+      "metric_type": "counter",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_THERMAL_VIOLATION",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 241,
+          "canonical_field": "DCGM_FI_DEV_THERMAL_VIOLATION",
+          "transform": 1e-09
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_ecc_sbe_volatile_total",
+      "unit": "1",
+      "metric_type": "counter",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 310,
+          "canonical_field": "DCGM_FI_DEV_ECC_SBE_VOL_TOTAL",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_ecc_dbe_volatile_total",
+      "unit": "1",
+      "metric_type": "counter",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 311,
+          "canonical_field": "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_ecc_sbe_aggregate_total",
+      "unit": "1",
+      "metric_type": "counter",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_ECC_SBE_AGG_TOTAL",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 312,
+          "canonical_field": "DCGM_FI_DEV_ECC_SBE_AGG_TOTAL",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
+    },
+    {
+      "standard_name": "gpu_ecc_dbe_aggregate_total",
+      "unit": "1",
+      "metric_type": "counter",
+      "entity_scope": [
+        "physical_gpu"
+      ],
+      "vendor_mappings": [
+        {
+          "vendor": "nvidia",
+          "source": "dcgm",
+          "metric_name": "DCGM_FI_DEV_ECC_DBE_AGG_TOTAL",
+          "mapping_version": "nvidia-dcgm.v1",
+          "field_id": 313,
+          "canonical_field": "DCGM_FI_DEV_ECC_DBE_AGG_TOTAL",
+          "transform": 1
+        }
+      ],
+      "source_collect_interval": {
+        "M1": 30,
+        "M2": 10
+      },
+      "availability_by_capability_profile": {
+        "full_gpu": {
+          "availability": "available",
+          "missing_reason": null
+        },
+        "mig_dcp_off": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        },
+        "vm_passthrough": {
+          "availability": "absent",
+          "missing_reason": "not_instrumented"
+        },
+        "amd_mi3xx": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "amd_virtualized": {
+          "availability": "absent",
+          "missing_reason": "unsupported"
+        },
+        "unmeasured": {
+          "availability": "absent",
+          "missing_reason": "unmeasured"
+        }
+      }
     }
   ]
 }

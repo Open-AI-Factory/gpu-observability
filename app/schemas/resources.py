@@ -56,6 +56,14 @@ class GPUAnomaly(BaseModel):
     evidence_ref: str | None
 
 
+class PCIeLink(BaseModel):
+    link_generation: NonnegativeInt64 | None
+    link_width: NonnegativeInt64 | None
+    max_link_generation: NonnegativeInt64 | None
+    max_link_width: NonnegativeInt64 | None
+    width_below_max: bool | None = Field(description="Current width below the maximum. Generation is not compared because it can drop at idle")
+
+
 class GPURecord(BaseModel):
     cluster_uid: str
     gpu_uuid: str | None = Field(description="Physical GPU UUID; null for an extended resource count. MIG detail retains its parent GPU UUID")
@@ -80,6 +88,7 @@ class GPURecord(BaseModel):
     observed_at: datetime
     resource_name: str | None = None
     resource_count: int | None = None
+    pcie_link: PCIeLink | None = None
     guest: FieldQuality | None = None
     field_quality: dict[str, FieldQuality] = Field(default_factory=dict)
     metrics: list[MetricSeries] | None = None
