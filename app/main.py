@@ -16,6 +16,7 @@ from app import settings
 from app.adapters.kube import KubeCollector, KubernetesAPI
 from app.adapters.loki import Loki
 from app.adapters.tsdb import TSDB
+from app.components import route_component
 from app.services.allocations import AllocationCollector
 from app.services.gpus import GPUService
 from app.services.profiling import ProfileController
@@ -130,6 +131,7 @@ def contract_openapi():
         schema["info"]["x-contract-stage"] = "pre-integration"
         for path, operations in schema["paths"].items():
             for operation in operations.values():
+                operation["x-sw-component"] = route_component(path)
                 for response in operation.get("responses", {}).values():
                     content = response.get("content", {})
                     if content.get("application/json", {}).get("schema", {}).get("$ref") == "#/components/schemas/ErrorBody":
