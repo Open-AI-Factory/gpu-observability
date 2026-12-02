@@ -170,7 +170,8 @@ class LifecycleStore:
                 JOIN runs r ON r.run_id=rel.parent_uid
                 WHERE a.cluster_uid=:cluster AND a.namespace_uid=:namespace AND a.allocation_id<=:allocation_max
                     AND rel.relation_id<=:relation_max AND a.observed_at<=:captured AND rel.observed_at<=:captured
-                    AND (a.run_id IS NULL OR a.run_id=r.run_id) AND (a.workload_id IS NULL OR a.workload_id=r.workload_id)''')
+                    AND (a.run_id IS NULL OR a.run_id=r.run_id) AND (a.workload_id IS NULL OR a.workload_id=r.workload_id)
+                    AND (:admin OR a.source IN ('podresources','operator_verified'))''')
         if 'session' in signals:
             # Session transitions from the profile session ledger; open sessions contribute only reached transitions.
             clauses.append('''SELECT 'session' AS kind,'session:'||s.session_id||':'||t.phase AS event_id,t.at AS source_timestamp,

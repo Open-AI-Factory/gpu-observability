@@ -89,7 +89,7 @@ class GPUService:
 
     async def snapshot(self) -> Snapshot:
         cluster_uid()
-        # ponytail: request-refreshed process cache. Upgrade to products materialization in M1.
+        # TODO: request-refreshed process cache; upgrade to a materialized products table.
         async with self.lock:
             now = time.time()
             if self.cached is not None and now - self.cached.observed_at < settings.GPU_CACHE_SECONDS:

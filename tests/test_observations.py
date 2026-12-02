@@ -15,6 +15,7 @@ from app.deps.cursor import encode
 from app.main import app
 from app.repositories.workloads import NS_GPUORC
 from app.services.gpus import GPUService, Snapshot
+from app.services import observations
 from app.services.quality import QualityCache
 from tests.test_workloads import workload_api
 
@@ -95,6 +96,17 @@ def test_bulk_gpu_paging_is_immutable_and_scope_bound(observation_api):
     assert second.json()['meta']['next_cursor'] is None
     changed=client.get('/api/v1/observations',params={**params,'cursor':cursor,'filters':'{"gpu_uuid":"GPU-a"}'},headers=admin)
     assert changed.status_code==400 and changed.json()['code']=='INVALID_CURSOR'
+
+
+def test_snapshot_storage_is_capped_per_principal(observation_api,monkeypatch):
+    client,admin,_,_,db,now,c,params=observation_api
+    c['rows']=gpu_rows(now)
+    monkeypatch.setattr(observations,'SNAPSHOTS_PER_PRINCIPAL',2)
+    for _ in range(4):
+        response=client.get('/api/v1/observations',params={**params,'standard_name':'gpu_power_watts','limit':1},headers=admin)
+        assert response.status_code==200,response.text
+    with db.transaction() as conn:
+        assert conn.scalar(text('SELECT count(*) FROM query_snapshots'))==2
 
 
 def test_filter_escaping_grouping_and_cardinality(observation_api,monkeypatch):
