@@ -165,7 +165,7 @@ async def gpu_allocations(gpu_uuid: str, request: Request, window: TimeWindow = 
     gpu, child = service.resolve(snapshot, gpu_uuid)
     # Tenants see only verified intervals in their namespaces; derived exporter intervals are administrator-only.
     rows, total = await db_call(allocations.history, request.app.state.database, gpu['gpu_uuid'], window, paging,
-                                not access.admin, None if access.admin else access.namespaces, child)
+                                not access.admin, None if access.admin else access.grants, child)
     reasons = {'HISTORY_INCOMPLETE'} | ({'ALLOCATION_IDENTITY_DERIVED'} if any(r['identity_status'] == 'DERIVED' for r in rows) else set())
     return envelope(rows, request=request, total=total, page=paging.page, limit=paging.limit, status='partial',
                     reason_codes=sorted(reasons), sources=['metadata'])

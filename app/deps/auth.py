@@ -124,6 +124,9 @@ def _decode(token: str) -> dict[str, Any]:
 
 def _scopes_from(claims: dict[str, Any]) -> set[str]:
     scopes = set((claims.get("scope") or "").split())
+    if settings.AUTH_MODE == "oidc":
+        # Optional client scopes can be requested by any user; obs.admin is granted only through roles.
+        scopes.discard("obs.admin")
     roles = list((claims.get("realm_access") or {}).get("roles") or [])
     client = (claims.get("resource_access") or {}).get(settings.OIDC_CLIENT_ID) or {}
     roles += list(client.get("roles") or [])

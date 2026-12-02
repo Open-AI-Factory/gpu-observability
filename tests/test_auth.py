@@ -121,6 +121,14 @@ def test_client_roles_do_not_cross_audiences():
     assert principal.scopes == {"obs.read", "obs.profile.upload"}
 
 
+def test_oidc_admin_comes_only_from_roles(monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_MODE", "oidc")
+    requested = auth.principal_from_claims(signed_claims(scope="openid obs.read obs.admin"))
+    assert requested.scopes == {"obs.read"}
+    granted = auth.principal_from_claims(signed_claims(realm_access={"roles": ["obs.admin"]}))
+    assert "obs.admin" in granted.scopes
+
+
 @pytest.mark.parametrize("scope,path,body", [
     ("obs.scheduler.resolve", "/scheduler/profiles:resolve", {"request_id": "r", "workload_signature": {}, "candidates": [{"cluster_id": "test", "node_name": "node-a", "resource_name": "nvidia.com/gpu"}]}),
     ("obs.profile.upload", "/profile-sessions/ps-1/metrics", []),

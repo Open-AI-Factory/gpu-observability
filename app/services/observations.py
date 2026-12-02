@@ -22,6 +22,8 @@ from app.services.gpus import cluster_labels, cluster_uid, nvidia_catalog
 from app.services.lifecycle import stamp
 from app.services.metrics import aggregate, instance_id, label_key, normalize, samples
 
+SNAPSHOTS_PER_PRINCIPAL = 32
+
 
 def parse_filters(raw, allowed):
     def pairs(items):
@@ -191,7 +193,7 @@ class Observations:
         return data, set(row['reasons']), following, len(row['records'])
 
     def save_page(self, records, reasons, state, paging):
-        payload = json.dumps({'records': records, 'reasons': sorted(reasons)}, separators=(',', ':'), allow_nan=False)
+        payload = json.dumps({'records': records, 'reasons': sorted(reasons), 'owner': state['scope']}, separators=(',', ':'), allow_nan=False)
         if len(payload.encode()) > settings.BACKEND_MAX_BYTES:
             raise ApiError(429, 'SERIES_LIMIT_EXCEEDED', 'observation response exceeds byte limit')
         if not paging or len(records) <= paging.limit:
@@ -202,6 +204,9 @@ class Observations:
             connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('obs/query-snapshots',0))"))
             # Bound cleanup work; retain live pages for the cursor lifetime.
             connection.execute(text('DELETE FROM query_snapshots WHERE snapshot_id IN (SELECT snapshot_id FROM query_snapshots WHERE expires_at<now() LIMIT 100)'))
+            # Per-principal cap: one caller cannot fill the shared table; its oldest snapshots are evicted first.
+            connection.execute(text('''DELETE FROM query_snapshots WHERE snapshot_id IN (SELECT snapshot_id FROM query_snapshots
+                WHERE data->>'owner'=:owner ORDER BY expires_at DESC OFFSET :keep)'''), {'owner': state['scope'], 'keep': SNAPSHOTS_PER_PRINCIPAL - 1})
             count, size = connection.execute(text('SELECT count(*),coalesce(sum(byte_size),0) FROM query_snapshots')).one()
             if count>=1024 or size+len(payload.encode())>128*1024*1024:
                 raise ApiError(429,'QUERY_SNAPSHOT_LIMIT','observation snapshot storage limit exceeded')
