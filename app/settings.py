@@ -56,7 +56,7 @@ if ALLOCATION_SYNC_SECONDS < 0:
 
 # --- profiling sessions ----------------------------------------------
 # none      : record sessions only; collection mode is not changed (sessions stay requested).
-# pod_label : label target Pods so M2 relabel/Pyroscope discovery selects them (needs pods get/patch RBAC).
+# pod_label : label target Pods so the detailed-collection relabel/Pyroscope discovery selects them (needs pods get/patch RBAC).
 PROFILE_ACTUATION = os.getenv("OBS_PROFILE_ACTUATION", "none")
 PROFILE_POD_LABELS = json.loads(os.getenv("OBS_PROFILE_POD_LABELS", '{"gpuorc.io/collect-mode": "detailed"}'))
 PROFILE_MAX_SESSIONS_PER_CLUSTER = int(os.getenv("OBS_PROFILE_MAX_SESSIONS_PER_CLUSTER", "2"))

@@ -1,4 +1,4 @@
-"""Profile session ledger: explicit M2/M3 requests; terminal rows are retained as history."""
+"""Profile session ledger: explicit detailed/diagnostic requests; terminal rows are retained as history."""
 
 from alembic import op
 

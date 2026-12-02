@@ -10,8 +10,8 @@ Identifier = Field(None, min_length=1, max_length=256)
 
 
 class SessionMode(str, Enum):
-    detailed = "detailed"  # M2
-    diagnostic = "diagnostic"  # M3 (explicit request only)
+    detailed = "detailed"  # collect_mode 'M2'
+    diagnostic = "diagnostic"  # collect_mode 'M3' (explicit request only)
 
 
 class SessionBudget(BaseModel):
