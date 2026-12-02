@@ -225,7 +225,7 @@ class LifecycleStore:
 
 
 def active_session(database, cluster, run_id):
-    """Latest active profile session of a run (Profiling = Running and an active M3 session)."""
+    """Latest active profile session of a run (Profiling = Running and an active diagnostic session)."""
     with database.transaction() as connection:
         row = connection.execute(text('''SELECT session_id,mode FROM profile_sessions WHERE cluster_uid=:cluster AND run_id=:run
             AND state='active' AND expires_at>now() ORDER BY created_at DESC LIMIT 1'''), {'cluster': cluster, 'run': run_id}).mappings().first()

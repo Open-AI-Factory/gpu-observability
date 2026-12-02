@@ -1,4 +1,4 @@
-"""Profile sessions: the only path into M2/M3 collection."""
+"""Profile sessions: the only path into detailed/diagnostic collection."""
 
 import asyncio
 import json

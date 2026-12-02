@@ -1,6 +1,6 @@
-"""obs-profile-controller module: Pod label actuation for M2/M3 sessions, TTL reconciliation and Pyroscope summary.
+"""obs-profile-controller module: Pod label actuation for detailed/diagnostic sessions, TTL reconciliation and Pyroscope summary.
 
-Collection mode changes only through an explicit session (no automatic M3 promotion). With
+Collection mode changes only through an explicit session (no automatic promotion to diagnostic). With
 OBS_PROFILE_ACTUATION=none the session is recorded but collection is not changed.
 """
 

@@ -139,7 +139,7 @@ def test_session_lifecycle_labels_limits_and_history(profile_api):
 def test_session_ttl_finished_target_and_prior_labels(profile_api):
     client, admin, viewer, save, database, now, kube, running, _ = profile_api
     wid = train(save, running)
-    kube.pods[('alpha', 'train-0')]['labels']['gpuorc.io/collect-mode'] = 'detailed'  # registered M2 target before the session
+    kube.pods[('alpha', 'train-0')]['labels']['gpuorc.io/collect-mode'] = 'detailed'  # registered detailed-collection target before the session
     sid = client.post('/api/v1/profile-sessions', json={'workload_id': wid, 'mode': 'detailed', 'trigger_source': 'aiops'}, headers=admin).json()['data']['profiling_session_id']
     with database.transaction() as connection:
         connection.execute(text("UPDATE profile_sessions SET expires_at=created_at+interval '1 millisecond' WHERE session_id=:id"), {'id': sid})

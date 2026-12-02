@@ -130,7 +130,7 @@ async def saturation(tsdb, model_name: str, window) -> tuple[dict, set[str]]:
         'requests_per_second': values.get('requests'), 'preemptions': values.get('preemptions'),
         'concurrency_levels': [],
         'field_quality': {
-            # A 15s scrape misses many instantaneous waiting-queue states; M3 gauges are session-only.
+            # A 15s scrape misses many instantaneous waiting-queue states; diagnostic gauges are session-only.
             'waiting': {'availability': 'degraded', 'missing_reason': 'insufficient_samples'},
             'concurrency_levels': {'availability': 'absent', 'missing_reason': 'not_instrumented'},
         },

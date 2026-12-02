@@ -81,7 +81,7 @@ def status(workload_id: str, request: Request, run_id: str | None = None, store:
     row = source.run or source.workload
     quality, reasons = store.quality()
     session = active_session(store.database, row['cluster_uid'], source.run['run_id']) if source.run else None
-    # Profiling is a read-time overlay of Running with an active M3 session; persisted history keeps the observed status.
+    # Profiling is a read-time overlay of Running with an active diagnostic session; persisted history keeps the observed status.
     current = 'Profiling' if session and session['mode'] == 'diagnostic' and row['status'] == 'Running' else row['status']
     return envelope({'workload_id': workload_id, 'run_id': source.run['run_id'] if source.run else None,
         'status': current, 'reason': row['reason'], 'observed_at': row['observed_at'], 'jct': jct(row) if source.run else None,

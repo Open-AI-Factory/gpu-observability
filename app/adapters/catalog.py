@@ -47,7 +47,7 @@ class Metric(BaseModel):
     @model_validator(mode="after")
     def intervals(self):
         if not {"M1", "M2"} <= self.source_collect_interval.keys() or any(v <= 0 for v in self.source_collect_interval.values()):
-            raise ValueError("M1/M2 positive source intervals required")
+            raise ValueError("positive 'M1' and 'M2' source intervals required")
         return self
 
 
