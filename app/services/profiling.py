@@ -49,7 +49,7 @@ class ProfileController:
                 if meta.get('uid') != target['pod_uid']:
                     raise ValueError('Pod identity changed')
                 current = meta.get('labels') or {}
-                # ponytail: values left by another unreleased session are treated as absent; upgrade by reading that session's priors.
+                # TODO: values left by another unreleased session are treated as absent; upgrade by reading that session's priors.
                 prior = {key: None if current.get(SESSION_LABEL) else current.get(key) for key in labels}
                 operations = [{'op': 'test', 'path': '/metadata/uid', 'value': target['pod_uid']}]
                 if meta.get('labels') is None:

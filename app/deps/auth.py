@@ -25,7 +25,7 @@ from app.schemas.errors import ApiError
 SCOPES = {
     "obs.read": "일반 GET 조회 (tenant filter 적용)",
     "obs.profile.write": "profile-sessions 등록·:stop 조기 종료",
-    "obs.profile.upload": "profile-sessions/{id}/metrics 업로드 (1세부)",
+    "obs.profile.upload": "profile-sessions/{id}/metrics 업로드",
     "obs.scheduler.resolve": "scheduler/profiles:resolve (FGS)",
     "obs.events.pull": "events cursor pull",
     "obs.admin": "전체 (다른 scope를 모두 포함)",
