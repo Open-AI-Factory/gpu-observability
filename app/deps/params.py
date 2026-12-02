@@ -1,4 +1,4 @@
-"""Shared query-parameter dependencies (routing spec §5.2, §5.4)."""
+"""Shared query-parameter dependencies."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone

@@ -47,7 +47,7 @@ class GPUAnomaly(BaseModel):
     cluster_uid: str
     gpu_uuid: str | None
     node_name: str | None
-    severity: str = Field(description="Source alert severity; distinct from the normalized IF-10 event taxonomy")
+    severity: str = Field(description="Source alert severity; distinct from the normalized /events taxonomy")
     reason: str
     source: str
     state: str | None

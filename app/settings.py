@@ -54,7 +54,7 @@ ALLOCATION_SYNC_SECONDS = int(os.getenv("OBS_ALLOCATION_SYNC_SECONDS", "30"))
 if ALLOCATION_SYNC_SECONDS < 0:
     raise ValueError("OBS_ALLOCATION_SYNC_SECONDS must be >= 0")
 
-# --- profiling sessions (routing spec §4.5) ---------------------------
+# --- profiling sessions ----------------------------------------------
 # none      : record sessions only; collection mode is not changed (sessions stay requested).
 # pod_label : label target Pods so M2 relabel/Pyroscope discovery selects them (needs pods get/patch RBAC).
 PROFILE_ACTUATION = os.getenv("OBS_PROFILE_ACTUATION", "none")

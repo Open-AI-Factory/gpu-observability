@@ -1,4 +1,4 @@
-"""Profile session ledger: target resolution, bounded admission and state transitions (routing spec §4.5)."""
+"""Profile session ledger: target resolution, bounded admission and state transitions."""
 
 import json
 import math

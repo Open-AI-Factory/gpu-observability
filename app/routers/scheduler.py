@@ -9,7 +9,7 @@ from app.schemas.scheduler import ProfilesResolveRequest
 router = APIRouter(tags=["scheduler"], dependencies=[Depends(require("obs.scheduler.resolve"))])
 
 
-# literal colon: custom-method style path (IF-14). deadline 500ms, cache only.
+# literal colon: custom-method style path. deadline 500ms, cache only.
 @router.post("/scheduler/profiles:resolve", response_model=Envelope, openapi_extra=PLANNED)
 def profiles_resolve(body: ProfilesResolveRequest) -> Envelope:
     not_implemented("scheduler.profiles_resolve (materialized cache)")

@@ -1,4 +1,4 @@
-"""Profile sessions: the only path into M2/M3 collection (routing spec §4.5)."""
+"""Profile sessions: the only path into M2/M3 collection."""
 
 import asyncio
 import json
@@ -171,4 +171,4 @@ async def stop_session(session_id: str, request: Request, principal: Principal =
 @router.post("/{session_id}/metrics", response_model=Envelope, status_code=202, dependencies=[Depends(require("obs.profile.upload"))], openapi_extra=PLANNED)
 def upload_metrics(session_id: str, records: list[dict[str, Any]]) -> Envelope:
     # Deferred: linked results are read from the shared collection store, not uploaded.
-    not_implemented("profile_sessions.upload (IF-09 profile channel, deferred)")
+    not_implemented("profile_sessions.upload (profile upload channel, deferred)")

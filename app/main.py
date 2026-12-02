@@ -1,6 +1,6 @@
 """FastAPI application entry point.
 
-Layout (routing spec §3/§7): operational endpoints at root, everything else under /api/v1.
+Layout: operational endpoints at root, everything else under /api/v1.
 Auth is a dependency layer: read routes require obs.read, dedicated routes their own scope.
 Middleware handles correlation ids only.
 """
@@ -83,9 +83,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="gpu-orchestration-backend",
+    title="gpu-observability",
     version="0.1.0",
-    description="GPU 클러스터 관측·프로파일링 Provider API. dev는 로컬 로그인, OIDC는 Keycloak Authorization Code + PKCE를 사용한다. 기관 서비스는 Keycloak에서 토큰을 직접 발급받는다.",
+    description="GPU 클러스터 관측·프로파일링 Provider API. dev는 로컬 로그인, OIDC는 Keycloak Authorization Code + PKCE를 사용한다. 외부 서비스는 Keycloak에서 토큰을 직접 발급받는다.",
     swagger_ui_parameters={"persistAuthorization": True},
     swagger_ui_init_oauth={"clientId": settings.OIDC_SWAGGER_CLIENT_ID, "usePkceWithAuthorizationCodeGrant": True} if settings.AUTH_MODE == "oidc" else None,
     responses={status: {"model": ErrorBody} for status in HTTP_CODES},

@@ -69,7 +69,7 @@ def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
-        # body validation -> 422; path/query/header -> 400 (routing spec §5.3)
+        # body validation -> 422; path/query/header -> 400
         body_only = bool(errors) and all(e.get("loc", [None])[0] == "body" for e in errors)
         status = 422 if body_only else 400
         details = {"errors": [{"loc": list(e.get("loc", [])), "msg": e.get("msg"), "type": e.get("type")} for e in errors]}

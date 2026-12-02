@@ -1,4 +1,4 @@
-"""IF-10 event cursor pull (OBS -> AAE)."""
+"""Event cursor pull for downstream automation consumers."""
 
 from fastapi import APIRouter, Depends, Query
 

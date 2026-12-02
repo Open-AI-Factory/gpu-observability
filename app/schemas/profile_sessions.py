@@ -76,7 +76,7 @@ class ProfileSession(BaseModel):
     accepted_fields: list[str]
     capability_profile: str
     actuation: SessionActuation
-    upload_endpoint: None = Field(None, description="IF-09 profile upload is deferred: linked results are read from the shared store")
+    upload_endpoint: None = Field(None, description="Profile upload is deferred: linked results are read from the shared store")
     reason_codes: list[str]
 
 

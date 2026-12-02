@@ -1,6 +1,6 @@
 """Kubernetes client, bounded caches, and PostgreSQL collector leadership.
 
-Collection is read-only. The only write is the profile controller's Pod label patch (routing spec §4.5),
+Collection is read-only. The only write is the profile controller's Pod label patch,
 which runs only when OBS_PROFILE_ACTUATION=pod_label.
 """
 

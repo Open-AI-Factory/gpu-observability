@@ -62,7 +62,7 @@ async def inference_saturation(
 ) -> Envelope:
     cluster_uid(cluster_id)
     if not access.admin:
-        # vLLM series carry scrape names, not Pod UIDs; tenant attribution is unverified (routing spec §5.9).
+        # vLLM series carry scrape names, not Pod UIDs; tenant attribution is unverified.
         raise ApiError(403, 'TENANT_ACCESS_DENIED', 'model saturation requires administrator access until model identity is verified')
     if (window.end - window.start).total_seconds() > 7 * 86400:
         raise ApiError(400, 'INVALID_TIME_RANGE', 'saturation supports at most 7 days')

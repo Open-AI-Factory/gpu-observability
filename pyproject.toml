@@ -1,5 +1,5 @@
 [project]
-name = "gpu-orchestration-backend"
+name = "gpu-observability"
 version = "0.1.0"
 description = "GPU cluster observability and profiling backend (FastAPI)"
 readme = "README.md"

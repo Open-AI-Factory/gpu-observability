@@ -1,4 +1,4 @@
-"""AI runtime context and inference saturation reads (routing spec §4.4 ai-runtime, §4.7)."""
+"""AI runtime context and inference saturation reads."""
 
 import asyncio
 import math
