@@ -1,6 +1,6 @@
 # gpu-observability
 
-Kubernetes 기반 GPU 클러스터의 관측 데이터를 수집, 정규화해 REST API(`/api/v1`)로 제공하는 FastAPI 서비스(`obs-api`)입니다. GPU 자원, 워크로드 상태, GPU 할당 이력, 프로파일링 세션, AI 런타임 지표를 조회합니다.
+Open AI-Factory GPU 오케스트레이션의 **GPU 클러스터 관측·프로파일링**(Observability & Profiling, `OBS`, L6 통합 관측·프로파일링 계층) 모듈입니다. GPU·노드·Pod·Job 4계층 지표와 프로파일을 수집, 정규화해 REST API(`/api/v1`)로 제공하는 FastAPI 서비스(`obs-api`)입니다. GPU 자원, 워크로드 상태, GPU 할당 이력, 프로파일링 세션, AI 런타임 지표를 조회합니다.
 
 - 프레임워크: FastAPI, Python 3.12+
 - 데이터 원천: Prometheus 호환 TSDB(DCGM exporter 등), Loki, Pyroscope, Kubernetes API, PostgreSQL 메타데이터 DB
@@ -61,7 +61,7 @@ GET /api/v1/clusters/<cluster_uid>/topology
 - **GPU 조회**: DCGM 메트릭 카탈로그(`app/data/nvidia-dcgm.v1.json`)를 기준으로 표준 이름을 원천 메트릭에 연결합니다. 시계열 범위는 최대 7일이며 series와 point 예산을 넘으면 `429 SERIES_LIMIT_EXCEEDED`입니다. 원천 장애 시 cache를 최대 120초 보존하고 `partial` 또는 `stale`로 표시합니다.
 - **Kubernetes 수집**: `OBS_KUBE_API_URL`(또는 명시한 `OBS_KUBE_CONFIG`)을 설정하면 Namespace, Node, Pod, Job, controller, 허용 CRD, Event를 list/watch합니다. 저장은 UID, owner reference, 허용한 상태와 자원만 하며 env, command, args, 임의 annotation은 저장하지 않습니다. 수집기는 cluster별 advisory lock을 가진 replica 하나만 동작합니다.
 - **GPU 할당 이력**: DCGM exporter의 Pod decoration을 주기적으로 읽어 할당 구간을 기록합니다. Pod UID는 같은 이름의 Pod가 해당 Node에 있을 때만 확정하고 `identity_status=DERIVED`로 표시합니다. tenant 인가에는 검증된 구간만 사용합니다.
-- **프로파일링 세션**: 상세 수집(M2)과 진단 수집(M3)은 명시적 세션으로만 시작하며 자동 승격은 없습니다. 세션은 TTL(1~600초)과 동시 세션 상한을 가지며 `Idempotency-Key`를 지원합니다.
+- **프로파일링 세션**: 상세 수집(`detailed`)과 진단 수집(`diagnostic`)은 명시적 세션으로만 시작하며 자동 승격은 없습니다. 세션은 TTL(1~600초)과 동시 세션 상한을 가지며 `Idempotency-Key`를 지원합니다.
 - **AI 런타임**: vLLM 메트릭으로 실행 중과 대기 중 요청, KV cache 사용률, TTFT, TPOT, ITL, E2E 지연, token 처리량을 반환합니다.
 - **tenant 범위**: 일반 계정은 issuer/subject binding의 namespace와 유효시간 안에서만 조회합니다.
 
