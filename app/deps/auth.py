@@ -44,6 +44,11 @@ _jwks_lock = Lock()
 
 
 def dev_key() -> OctKey:
+    if len(settings.DEV_JWT_SECRET.encode()) < settings.DEV_JWT_SECRET_MIN_BYTES:
+        raise RuntimeError(
+            f"OBS_JWT_SECRET must be a unique value of at least {settings.DEV_JWT_SECRET_MIN_BYTES} bytes in dev mode; "
+            'generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
+        )
     return OctKey.import_key(settings.DEV_JWT_SECRET)
 
 

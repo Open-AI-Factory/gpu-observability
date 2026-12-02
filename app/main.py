@@ -6,7 +6,6 @@ Middleware handles correlation ids only.
 """
 
 from contextlib import AsyncExitStack, asynccontextmanager
-import logging
 
 import httpx
 from fastapi import Depends, FastAPI
@@ -24,7 +23,7 @@ from app.repositories.database import Database
 from app.repositories.resources import ResourceStore
 from app.services.quality import QualityCache
 
-from app.deps.auth import require
+from app.deps.auth import dev_key, require
 from app.deps.params import validate_query
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.routers import (
@@ -52,8 +51,8 @@ from app.settings import API_PREFIX
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.AUTH_MODE == "dev" and settings.DEV_JWT_SECRET == "dev-secret-change-me":
-        logging.getLogger(__name__).warning("OBS_JWT_SECRET uses the default development key; set a unique secret before sharing this service")
+    if settings.AUTH_MODE == "dev":
+        dev_key()  # fail closed: refuse to start with a missing or short signing secret
     async with AsyncExitStack() as stack:
         app.state.database = Database(settings.DATABASE_URL)
         stack.callback(app.state.database.close)

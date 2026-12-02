@@ -1,6 +1,10 @@
 import os
 from uuid import uuid4
 
+# Test-only auth values; set before app.settings is imported. Never reuse outside tests.
+os.environ.setdefault('OBS_JWT_SECRET', 'test-only-signing-key-0123456789abcdef')
+os.environ.setdefault('OBS_DEV_USERS', 'admin:admin:obs.admin;viewer:viewer:obs.read;scheduler:scheduler:obs.read obs.scheduler.resolve')
+
 import pytest
 from alembic import command
 from alembic.config import Config

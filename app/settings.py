@@ -81,14 +81,13 @@ CURSOR_SECRET = os.getenv("OBS_CURSOR_SECRET", "")
 AUTH_MODE = os.getenv("OBS_AUTH_MODE", "dev").lower()
 TOKEN_TTL_SECONDS = int(os.getenv("OBS_TOKEN_TTL_SECONDS", "3600"))
 
-DEV_JWT_SECRET = os.getenv("OBS_JWT_SECRET", "dev-secret-change-me")
+# No defaults: dev mode refuses to start without a unique secret (>= 32 bytes), and has no accounts unless set.
+DEV_JWT_SECRET = os.getenv("OBS_JWT_SECRET", "")
+DEV_JWT_SECRET_MIN_BYTES = 32
 DEV_ISSUER = os.getenv("OBS_DEV_ISSUER", "gpuorc-dev")
 DEV_AUDIENCE = os.getenv("OBS_DEV_AUDIENCE", "obs-api")
 # "user:password:scope scope;user2:password2:scope" — prototype accounts, dev mode only
-DEV_USERS = os.getenv(
-    "OBS_DEV_USERS",
-    "admin:admin:obs.admin;viewer:viewer:obs.read;scheduler:scheduler:obs.read obs.scheduler.resolve",
-)
+DEV_USERS = os.getenv("OBS_DEV_USERS", "")
 
 OIDC_ISSUER = os.getenv("OBS_OIDC_ISSUER", "")  # e.g. https://keycloak.example/realms/gpuorc
 OIDC_AUDIENCE = os.getenv("OBS_OIDC_AUDIENCE", "obs-api")

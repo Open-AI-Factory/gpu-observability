@@ -15,19 +15,23 @@ from tests.test_smoke import bearer, login
 client = TestClient(app)
 
 
-@pytest.mark.parametrize("mode,secret,warns", [
-    ("dev", "dev-secret-change-me", True),
-    ("dev", "test-only-private-key", False),
-    ("oidc", "dev-secret-change-me", False),
+@pytest.mark.parametrize("mode,secret,starts", [
+    ("dev", "", False),
+    ("dev", "short-dev-secret", False),
+    ("dev", "test-only-signing-key-0123456789abcdef", True),
+    ("oidc", "", True),
 ])
-def test_default_dev_key_warns_without_logging_secret(monkeypatch, caplog, mode, secret, warns):
+def test_dev_mode_refuses_missing_or_short_secret(monkeypatch, mode, secret, starts):
     monkeypatch.setattr(settings, "AUTH_MODE", mode)
     monkeypatch.setattr(settings, "DEV_JWT_SECRET", secret)
     monkeypatch.setattr(settings, "KUBE_API_URL", "")
-    with TestClient(app):
+    if starts:
+        with TestClient(app):
+            pass
+        return
+    with pytest.raises(RuntimeError, match="OBS_JWT_SECRET") as error, TestClient(app):
         pass
-    assert ("OBS_JWT_SECRET uses the default development key" in caplog.text) == warns
-    assert secret not in caplog.text
+    assert not secret or secret not in str(error.value)
 
 
 def test_no_token_is_401_with_error_body():
