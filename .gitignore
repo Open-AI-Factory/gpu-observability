@@ -24,14 +24,6 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# 에이전트 로컬 설정 (저장소에 올리지 않음)
-CLAUDE.md
-AGENTS.md
-.claude/
-.kiro/
-GEMINI.md
-
 # 로컬 산출물
 *.log
 tmp/
-docs/private/

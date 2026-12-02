@@ -25,7 +25,7 @@ from app.schemas.errors import ApiError
 SCOPES = {
     "obs.read": "일반 GET 조회 (tenant filter 적용)",
     "obs.profile.write": "profile-sessions 등록·:stop 조기 종료",
-    "obs.profile.upload": "profile-sessions/{id}/metrics 업로드 (1세부)",
+    "obs.profile.upload": "profile-sessions/{id}/metrics 업로드",
     "obs.scheduler.resolve": "scheduler/profiles:resolve (FGS)",
     "obs.events.pull": "events cursor pull",
     "obs.admin": "전체 (다른 scope를 모두 포함)",
@@ -124,6 +124,9 @@ def _decode(token: str) -> dict[str, Any]:
 
 def _scopes_from(claims: dict[str, Any]) -> set[str]:
     scopes = set((claims.get("scope") or "").split())
+    if settings.AUTH_MODE == "oidc":
+        # Optional client scopes can be requested by any user; obs.admin is granted only through roles.
+        scopes.discard("obs.admin")
     roles = list((claims.get("realm_access") or {}).get("roles") or [])
     client = (claims.get("resource_access") or {}).get(settings.OIDC_CLIENT_ID) or {}
     roles += list(client.get("roles") or [])

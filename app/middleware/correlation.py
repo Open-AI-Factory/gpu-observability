@@ -11,7 +11,7 @@ from app.settings import CORRELATION_HEADER
 
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        # ponytail: uuid4 until the runtime offers uuid7 (spec asks UUIDv7 for time-ordered ids).
+        # TODO: uuid4 until the runtime offers uuid7 (spec asks UUIDv7 for time-ordered ids).
         cid = request.headers.get(CORRELATION_HEADER) or str(uuid4())
         request.state.correlation_id = cid
         response = await call_next(request)

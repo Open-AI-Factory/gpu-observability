@@ -210,13 +210,15 @@ async def current(request, service) -> tuple[dict[str, list[dict]], bool]:
     return await db_call(read_current, request.app.state.database)
 
 
-def history(database, gpu_uuid: str, window, paging, verified_only: bool, namespaces: list[str] | None,
+def history(database, gpu_uuid: str, window, paging, verified_only: bool, grants: list[dict] | None,
             partition: str | None = None) -> tuple[list[dict], int]:
     params = {'cluster': cluster_uid(), 'gpu': gpu_uuid, 'start': window.start, 'end': window.end, 'verified': verified_only,
-              'sources': list(VERIFIED), 'namespaces': namespaces, 'partition': partition,
+              'sources': list(VERIFIED), 'partition': partition,
+              'grants': None if grants is None else json.dumps([{'namespace_uid': g['namespace_uid'], 'valid_from': g['valid_from'].isoformat()} for g in grants]),
               'limit': paging.limit, 'offset': (paging.page - 1) * paging.limit}
     conditions = '''a.cluster_uid=:cluster AND a.gpu_uuid=:gpu AND a.valid_time && tstzrange(:start,:end,'[]')
-        AND (NOT :verified OR a.source=ANY(:sources)) AND (CAST(:namespaces AS text[]) IS NULL OR a.namespace_uid=ANY(:namespaces))
+        AND (NOT :verified OR a.source=ANY(:sources)) AND (CAST(:grants AS jsonb) IS NULL OR EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS g(namespace_uid text,valid_from timestamptz)
+            WHERE g.namespace_uid=a.namespace_uid AND g.valid_from<=lower(a.valid_time)))
         AND (CAST(:partition AS text) IS NULL OR a.partition_id=:partition)'''
     with database.transaction() as connection:
         connection.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))

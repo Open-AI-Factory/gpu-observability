@@ -65,7 +65,7 @@ def token(response: Response, form: OAuth2PasswordRequestForm = Depends()) -> To
     validate_auth_mode()
     if settings.AUTH_MODE != "dev":
         raise ApiError(404, "NOT_FOUND", "local token issuance is disabled")
-    # ponytail: plaintext dev accounts from env. Upgrade path: OBS_AUTH_MODE=oidc (Keycloak) — no local accounts.
+    # TODO: plaintext dev accounts from env. Upgrade path: OBS_AUTH_MODE=oidc (Keycloak) — no local accounts.
     user = _dev_users().get(form.username)
     if not user or not secrets.compare_digest(user[0].encode(), form.password.encode()):
         raise ApiError(401, "INVALID_CREDENTIALS", "invalid username or password", headers={"WWW-Authenticate": "Bearer"})
