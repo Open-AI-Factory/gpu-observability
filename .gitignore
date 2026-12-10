@@ -2,6 +2,16 @@
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.pgpass
+pgpass.conf
+kubeconfig
+kubeconfig.y*ml
+*.kubeconfig
+.mcp.json
 
 # Python
 __pycache__/
