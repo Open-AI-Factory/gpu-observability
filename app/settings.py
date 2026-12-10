@@ -65,11 +65,14 @@ PROFILE_ACTUATION = os.getenv("OBS_PROFILE_ACTUATION", "none")
 PROFILE_POD_LABELS = json.loads(os.getenv("OBS_PROFILE_POD_LABELS", '{"gpuorc.io/collect-mode": "detailed"}'))
 PROFILE_MAX_SESSIONS_PER_CLUSTER = int(os.getenv("OBS_PROFILE_MAX_SESSIONS_PER_CLUSTER", "2"))
 PROFILE_MAX_SESSIONS_PER_NODE = int(os.getenv("OBS_PROFILE_MAX_SESSIONS_PER_NODE", "1"))
+# Below the cluster limit, so one tenant namespace cannot hold every cluster slot.
+PROFILE_MAX_SESSIONS_PER_NAMESPACE = int(os.getenv("OBS_PROFILE_MAX_SESSIONS_PER_NAMESPACE", "1"))
 PROFILE_RECONCILE_SECONDS = float(os.getenv("OBS_PROFILE_RECONCILE_SECONDS", "5"))
 PYROSCOPE_PROFILE_TYPE = os.getenv("OBS_PYROSCOPE_PROFILE_TYPE", "process_cpu:cpu:nanoseconds:cpu:nanoseconds")
 if (PROFILE_ACTUATION not in {"none", "pod_label"} or not isinstance(PROFILE_POD_LABELS, dict)
         or any(not isinstance(k, str) or not isinstance(v, str) or not k or k == "gpuorc.io/profile-session" for k, v in PROFILE_POD_LABELS.items())
-        or PROFILE_MAX_SESSIONS_PER_CLUSTER < 1 or PROFILE_MAX_SESSIONS_PER_NODE < 1 or PROFILE_RECONCILE_SECONDS <= 0
+        or PROFILE_MAX_SESSIONS_PER_CLUSTER < 1 or PROFILE_MAX_SESSIONS_PER_NODE < 1 or PROFILE_MAX_SESSIONS_PER_NAMESPACE < 1
+        or PROFILE_RECONCILE_SECONDS <= 0
         or not re.fullmatch(r"[a-z_]+:[a-z_]+:[a-z_]+:[a-z_]+:[a-z_]+", PYROSCOPE_PROFILE_TYPE)):
     raise ValueError("invalid OBS_PROFILE_* or OBS_PYROSCOPE_PROFILE_TYPE setting")
 

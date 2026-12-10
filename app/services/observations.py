@@ -23,6 +23,8 @@ from app.services.lifecycle import stamp
 from app.services.metrics import aggregate, instance_id, label_key, normalize, samples
 
 SNAPSHOTS_PER_PRINCIPAL = 32
+# A quarter of the shared 128 MiB, so one caller's large pages cannot crowd out everyone else.
+SNAPSHOT_BYTES_PER_PRINCIPAL = 32 * 1024 * 1024
 
 
 def parse_filters(raw, allowed):
@@ -207,6 +209,10 @@ class Observations:
             # Per-principal cap: one caller cannot fill the shared table; its oldest snapshots are evicted first.
             connection.execute(text('''DELETE FROM query_snapshots WHERE snapshot_id IN (SELECT snapshot_id FROM query_snapshots
                 WHERE data->>'owner'=:owner ORDER BY expires_at DESC OFFSET :keep)'''), {'owner': state['scope'], 'keep': SNAPSHOTS_PER_PRINCIPAL - 1})
+            connection.execute(text('''DELETE FROM query_snapshots WHERE snapshot_id IN (SELECT snapshot_id FROM (
+                SELECT snapshot_id,sum(byte_size) OVER (ORDER BY expires_at DESC,snapshot_id) AS kept FROM query_snapshots
+                WHERE data->>'owner'=:owner) owned WHERE kept>:budget)'''),
+                {'owner': state['scope'], 'budget': SNAPSHOT_BYTES_PER_PRINCIPAL - len(payload.encode())})
             count, size = connection.execute(text('SELECT count(*),coalesce(sum(byte_size),0) FROM query_snapshots')).one()
             if count>=1024 or size+len(payload.encode())>128*1024*1024:
                 raise ApiError(429,'QUERY_SNAPSHOT_LIMIT','observation snapshot storage limit exceeded')

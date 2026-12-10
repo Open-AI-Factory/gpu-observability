@@ -186,6 +186,18 @@ def test_session_ttl_finished_target_and_prior_labels(profile_api):
     assert finished['state'] == 'completed' and finished['stop_reason'] == 'workload_finished'
 
 
+def test_one_namespace_cannot_hold_every_cluster_slot(profile_api, monkeypatch):
+    client, admin, viewer, save, database, now, kube, running, _ = profile_api
+    first, second = train(save, running), train(save, running, 'other', 'node-b')
+    body = {'mode': 'detailed', 'trigger_source': 'aiops'}
+    assert client.post('/api/v1/profile-sessions', json={**body, 'workload_id': first}, headers=admin).status_code == 201
+    # Cluster (2) and node (1 per node) limits allow this one; the namespace limit does not.
+    limited = client.post('/api/v1/profile-sessions', json={**body, 'workload_id': second}, headers=admin)
+    assert limited.status_code == 429 and limited.json()['details'] == {'scope': 'namespace', 'limit': 1}
+    monkeypatch.setattr(settings, 'PROFILE_MAX_SESSIONS_PER_NAMESPACE', 2)
+    assert client.post('/api/v1/profile-sessions', json={**body, 'workload_id': second}, headers=admin).status_code == 201
+
+
 def test_session_admission_rejects_wrong_targets_and_scope(profile_api, monkeypatch):
     client, admin, viewer, save, database, now, kube, running, _ = profile_api
     job = save('Job', 'job-wait', 'wait')

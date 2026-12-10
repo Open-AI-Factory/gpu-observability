@@ -88,11 +88,15 @@ def admit(connection, values: dict, nodes: set[str], now: datetime) -> tuple[dic
             if existing['request'] != json.loads(values['request']):
                 raise ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was used with a different request')
             return dict(existing), True
-    open_rows = [dict(r) for r in connection.execute(text('''SELECT session_id,node_names,expires_at FROM profile_sessions
+    open_rows = [dict(r) for r in connection.execute(text('''SELECT session_id,namespace_uid,node_names,expires_at FROM profile_sessions
         WHERE cluster_uid=:cluster AND state IN ('requested','active') AND expires_at>:now'''), {'cluster': cluster, 'now': now}).mappings()]
     if len(open_rows) >= settings.PROFILE_MAX_SESSIONS_PER_CLUSTER:
         raise ApiError(429, 'SESSION_LIMIT_EXCEEDED', 'cluster profile session limit reached',
                        {'scope': 'cluster', 'limit': settings.PROFILE_MAX_SESSIONS_PER_CLUSTER}, {'Retry-After': retry_after(open_rows, now)})
+    same_namespace = [r for r in open_rows if r['namespace_uid'] == values['namespace']]
+    if len(same_namespace) >= settings.PROFILE_MAX_SESSIONS_PER_NAMESPACE:
+        raise ApiError(429, 'SESSION_LIMIT_EXCEEDED', 'namespace profile session limit reached',
+                       {'scope': 'namespace', 'limit': settings.PROFILE_MAX_SESSIONS_PER_NAMESPACE}, {'Retry-After': retry_after(same_namespace, now)})
     busy = sorted(node for node in nodes if sum(node in r['node_names'] for r in open_rows) >= settings.PROFILE_MAX_SESSIONS_PER_NODE)
     if busy:
         conflicts = [r for r in open_rows if set(r['node_names']) & set(busy)]

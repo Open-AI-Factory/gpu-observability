@@ -56,6 +56,20 @@ def test_scope_filters_shared_snapshot_nodes_summary_and_topology(tenant_api):
     assert len(service.cached.inventory_rows) == 3 and len(control['calls']) == 4
 
 
+def test_tenant_node_records_hide_host_fingerprint(tenant_api):
+    client, auth, admin, control, service, _ = tenant_api
+    control['ksm_rows'] = [{'metric': {'__name__': 'kube_node_info', 'node': 'node-a', 'system_uuid': 'hardware-a', 'kernel_version': 'test-kernel',
+                                       'kubelet_version': 'v1.35.5', 'os_image': 'TestOS', 'container_runtime_version': 'containerd://test'},
+                            'value': [control['now'], '1']}]
+    hidden = ('os_image', 'kernel_version', 'container_runtime_version', 'kubelet_version', 'system_uuid')
+    for node in (client.get('/api/v1/nodes', headers=auth).json()['data'][0],
+                 client.get('/api/v1/clusters/test/nodes/node-a', headers=auth).json()['data']):
+        assert node['node_name'] == 'node-a'
+        assert all(node[key] is None and node['field_quality'][key]['missing_reason'] == 'disabled_by_policy' for key in hidden)
+    full = client.get('/api/v1/clusters/test/nodes/node-a', headers=admin).json()['data']
+    assert full['system_uuid'] == 'hardware-a' and full['kernel_version'] == 'test-kernel'
+
+
 @pytest.mark.parametrize('update', [
     "UPDATE tenant_bindings SET issuer='another-issuer'",
     "UPDATE tenant_bindings SET principal_sub='another-subject'",
