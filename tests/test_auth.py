@@ -34,6 +34,8 @@ RANDOM_KEY = secrets.token_urlsafe(32)
     ("dev", RANDOM_KEY, "", None),
     ("oidc", "", "", "OBS_OIDC_ISSUER"),
     ("oidc", "", "https://issuer.example/realm", None),
+    ("oidc", "", "http://issuer.example/realm", "must use https"),  # JWKS over plain HTTP could be swapped in transit
+    ("oidc", "", "http://127.0.0.1:8080/realms/local", None),  # loopback stays on the host
     ("typo", RANDOM_KEY, "https://issuer.example/realm", "OBS_AUTH_MODE"),
 ])
 def test_startup_fails_closed_on_unsafe_auth_settings(monkeypatch, mode, secret, issuer, error):
@@ -183,12 +185,21 @@ def test_client_roles_do_not_cross_audiences():
     assert principal.scopes == {"obs.read", "obs.profile.upload"}
 
 
-def test_oidc_admin_comes_only_from_roles(monkeypatch):
+def test_oidc_admin_comes_only_from_this_client_role(monkeypatch):
     monkeypatch.setattr(settings, "AUTH_MODE", "oidc")
     requested = auth.principal_from_claims(signed_claims(scope="openid obs.read obs.admin"))
     assert requested.scopes == {"obs.read"}
-    granted = auth.principal_from_claims(signed_claims(realm_access={"roles": ["obs.admin"]}))
+    # Realm roles are shared by every client of the realm; another application's role name must not grant admin.
+    realm = auth.principal_from_claims(signed_claims(realm_access={"roles": ["obs.admin", "obs.profile.write"]}))
+    assert realm.scopes == {"obs.read", "obs.profile.write"}
+    granted = auth.principal_from_claims(signed_claims(resource_access={settings.OIDC_CLIENT_ID: {"roles": ["obs.admin"]}}))
     assert "obs.admin" in granted.scopes
+
+
+def test_dev_token_lifetime_is_capped():
+    code = "import json\ntry:\n    import app.settings\n    print(json.dumps({'error': None}))\nexcept ValueError as exc:\n    print(json.dumps({'error': str(exc)}))"
+    assert "OBS_TOKEN_TTL_SECONDS" in run_app({"OBS_TOKEN_TTL_SECONDS": "86400"}, code)["error"]
+    assert run_app({"OBS_TOKEN_TTL_SECONDS": "3600"}, code)["error"] is None
 
 
 @pytest.mark.parametrize("scope,path,body", [

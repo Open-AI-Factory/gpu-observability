@@ -35,7 +35,9 @@ python -m app --env-file .env
 - `dev` 모드는 로컬 개발 전용이며 `OBS_AUTH_MODE=dev`로 직접 켭니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이거나, 예시 문구(`change-me` 등)나 반복 문자로 되어 있으면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다.
 - 운영 배포는 `oidc` 모드를 사용합니다. 이 모드에서는 로컬 계정과 `/auth/token`이 없습니다.
 - `/docs`, `/redoc`, `/openapi.json`은 dev 모드에서만 열립니다. 다른 모드에서 열려면 `OBS_API_DOCS=true`를 지정합니다(인증 gateway 뒤에서만). 계약 파일은 `python -m app.components openapi <component>`로 서버 없이 만듭니다.
-- `oidc` 모드에서 `obs.admin`은 realm 또는 client role로만 인정합니다. 토큰의 `scope` 클레임에 있는 `obs.admin`은 무시합니다. Keycloak에서 `obs.admin`을 사용자가 요청할 수 있는 client scope로 두지 않습니다.
+- `oidc` 모드에서 `obs.admin`은 이 API client(`OBS_OIDC_CLIENT_ID`)의 client role로만 인정합니다. 토큰의 `scope` 클레임과 realm role에 있는 `obs.admin`은 무시합니다. realm role은 같은 realm의 모든 client가 공유하기 때문입니다. Keycloak에서 `obs.admin`을 사용자가 요청할 수 있는 client scope로 두지 않습니다.
+- `oidc` 모드에서 JWKS 주소(`OBS_OIDC_JWKS_URL`, 없으면 `OBS_OIDC_ISSUER`에서 만든 주소)는 https여야 기동합니다. http는 같은 호스트(`localhost`, `127.0.0.1`, `::1`)만 허용합니다.
+- dev 토큰 수명 `OBS_TOKEN_TTL_SECONDS`는 60~3600초만 허용합니다. 발급한 토큰을 폐기하는 목록이 없어 수명이 곧 노출 기간입니다.
 - scope: 일반 조회 `obs.read`, 프로파일링 세션 `obs.profile.write`, 결과 업로드 `obs.profile.upload`, 스케줄러 조회 `obs.scheduler.resolve`, 이벤트 `obs.events.pull`. `obs.admin`은 전체를 포함합니다. 목록은 `GET /api/v1/auth/scopes`에서 확인합니다.
 - 오류 본문은 `application/problem+json` 형식이며 확장 필드 `code`, `message`, `details`, `correlation_id`를 포함합니다. 요청 추적 헤더는 `X-GPUORC-Correlation-Id`입니다.
 

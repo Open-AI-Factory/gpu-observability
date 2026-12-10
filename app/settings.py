@@ -85,6 +85,9 @@ CURSOR_SECRET = os.getenv("OBS_CURSOR_SECRET", "")
 # Unset or empty means production: oidc. Startup refuses an unknown mode or incomplete settings (deps/auth.py).
 AUTH_MODE = (os.getenv("OBS_AUTH_MODE") or "oidc").strip().lower()
 TOKEN_TTL_SECONDS = int(os.getenv("OBS_TOKEN_TTL_SECONDS", "3600"))
+# Issued tokens cannot be revoked (no jti deny list), so their lifetime is the exposure window.
+if not 60 <= TOKEN_TTL_SECONDS <= 3600:
+    raise ValueError("OBS_TOKEN_TTL_SECONDS must be 60..3600")
 # Swagger UI, ReDoc and /openapi.json: on in dev mode, otherwise only with OBS_API_DOCS=true.
 # The contract stays available offline: python -m app.components openapi <component>.
 API_DOCS = (os.getenv("OBS_API_DOCS") or ("true" if AUTH_MODE == "dev" else "false")).strip().lower() == "true"
