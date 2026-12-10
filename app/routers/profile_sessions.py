@@ -94,12 +94,21 @@ async def create_session(
     state, actuation, reasons = await request.app.state.profiles.apply(row['session_id'], namespace, targets)
 
     def record():
+        now = datetime.now(timezone.utc)
         with database.transaction() as connection:
-            return ledger.transition(connection, row['session_id'], state, datetime.now(timezone.utc),
-                                     stop_reason='controller_error' if state == 'failed' else None,
-                                     actuation=actuation, reason_codes=reasons) or ledger.get(connection, Access(True), row['session_id'])
+            current = ledger.transition(connection, row['session_id'], state, now,
+                                        stop_reason='controller_error' if state == 'failed' else None,
+                                        actuation=actuation, reason_codes=reasons)
+            if current is None:
+                # Stopped or expired while the labels were applied: keep the actuation so release and reconcile undo it.
+                ledger.update_actuation(connection, row['session_id'], actuation, now)
+                current = ledger.get(connection, Access(True), row['session_id'])
+            return current
 
-    return respond(await asyncio.to_thread(record), request)
+    current = await asyncio.to_thread(record)
+    if current['state'] not in ledger.OPEN:
+        await request.app.state.profiles.release(current)
+    return respond(current, request)
 
 
 @router.get("", response_model=Envelope[list[ProfileSession]])

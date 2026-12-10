@@ -23,8 +23,9 @@ from app.repositories.database import Database
 from app.repositories.resources import ResourceStore
 from app.services.quality import QualityCache
 
-from app.deps.auth import dev_key, require
+from app.deps.auth import check_startup, require
 from app.deps.params import validate_query
+from app.middleware.body_limit import BodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.routers import (
     ai_platforms,
@@ -51,8 +52,7 @@ from app.settings import API_PREFIX
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.AUTH_MODE == "dev":
-        dev_key()  # fail closed: refuse to start with a missing or short signing secret
+    check_startup()  # fail closed: refuse to start on an unknown auth mode or unsafe auth settings
     async with AsyncExitStack() as stack:
         app.state.database = Database(settings.DATABASE_URL)
         stack.callback(app.state.database.close)
@@ -86,13 +86,16 @@ app = FastAPI(
     title="gpu-observability",
     version="0.1.0",
     description="GPU 클러스터 관측·프로파일링 Provider API. dev는 로컬 로그인, OIDC는 Keycloak Authorization Code + PKCE를 사용한다. 외부 서비스는 Keycloak에서 토큰을 직접 발급받는다.",
+    # None also drops /docs, /redoc and /docs/oauth2-redirect (they need the schema URL).
+    openapi_url="/openapi.json" if settings.API_DOCS else None,
     swagger_ui_parameters={"persistAuthorization": True},
     swagger_ui_init_oauth={"clientId": settings.OIDC_SWAGGER_CLIENT_ID, "usePkceWithAuthorizationCodeGrant": True} if settings.AUTH_MODE == "oidc" else None,
     responses={status: {"model": ErrorBody} for status in HTTP_CODES},
     generate_unique_id_function=lambda route: f"{route.tags[0].replace('-', '_')}_{route.name}",
     lifespan=lifespan,
 )
-app.add_middleware(CorrelationIdMiddleware)
+app.add_middleware(BodyLimitMiddleware)
+app.add_middleware(CorrelationIdMiddleware)  # added last = outermost, so 413 replies carry the correlation id
 install_exception_handlers(app)
 
 app.include_router(ops.router)

@@ -14,10 +14,11 @@ python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activ
 pip install -e ".[dev]"
 cp .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(32))"   # 결과를 .env의 OBS_JWT_SECRET에 넣는다
+# 로컬 개발이면 .env에 OBS_AUTH_MODE=dev와 OBS_DEV_USERS도 넣는다
 python -m app --env-file .env
 ```
 
-- Swagger UI: `http://localhost:9001/docs`
+- Swagger UI: `http://localhost:9001/docs` (dev 모드. 그 밖에는 `OBS_API_DOCS=true`일 때만)
 - liveness, readiness: `GET /healthz`, `GET /readyz` (인증 없음)
 - 기본 포트는 `9001`입니다. `python -m app --port <port>` 또는 셸의 `UVICORN_PORT`로 바꿉니다.
 
@@ -30,8 +31,10 @@ python -m app --env-file .env
 | `dev` | `POST /api/v1/auth/token`이 HS256 토큰을 발급. 계정은 `OBS_DEV_USERS` | `OBS_JWT_SECRET` |
 | `oidc` | Keycloak이 직접 발급. 사용자와 Swagger는 Authorization Code + PKCE, 외부 서비스는 client credentials | Keycloak JWKS(RS256), `iss`, `aud`, `sub`, `exp` 필수 |
 
-- `dev` 모드는 로컬 개발 전용입니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다.
+- `OBS_AUTH_MODE`가 없거나 비어 있으면 `oidc`로 동작합니다. `oidc`인데 `OBS_OIDC_ISSUER`가 없거나 모드 값이 잘못됐으면 서버가 기동하지 않습니다.
+- `dev` 모드는 로컬 개발 전용이며 `OBS_AUTH_MODE=dev`로 직접 켭니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이거나, 예시 문구(`change-me` 등)나 반복 문자로 되어 있으면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다.
 - 운영 배포는 `oidc` 모드를 사용합니다. 이 모드에서는 로컬 계정과 `/auth/token`이 없습니다.
+- `/docs`, `/redoc`, `/openapi.json`은 dev 모드에서만 열립니다. 다른 모드에서 열려면 `OBS_API_DOCS=true`를 지정합니다(인증 gateway 뒤에서만). 계약 파일은 `python -m app.components openapi <component>`로 서버 없이 만듭니다.
 - `oidc` 모드에서 `obs.admin`은 realm 또는 client role로만 인정합니다. 토큰의 `scope` 클레임에 있는 `obs.admin`은 무시합니다. Keycloak에서 `obs.admin`을 사용자가 요청할 수 있는 client scope로 두지 않습니다.
 - scope: 일반 조회 `obs.read`, 프로파일링 세션 `obs.profile.write`, 결과 업로드 `obs.profile.upload`, 스케줄러 조회 `obs.scheduler.resolve`, 이벤트 `obs.events.pull`. `obs.admin`은 전체를 포함합니다. 목록은 `GET /api/v1/auth/scopes`에서 확인합니다.
 - 오류 본문은 `application/problem+json` 형식이며 확장 필드 `code`, `message`, `details`, `correlation_id`를 포함합니다. 요청 추적 헤더는 `X-GPUORC-Correlation-Id`입니다.
@@ -69,11 +72,24 @@ GET /api/v1/clusters/<cluster_uid>/topology
 
 스키마는 Alembic으로 관리합니다. API 기동은 migration을 실행하지 않습니다.
 
-```bash
-OBS_DATABASE_URL=<migration 계정 URL> python -m alembic upgrade head
+역할은 셋으로 나눕니다. 소유 역할 `obs_owner`는 로그인하지 않고 스키마와 테이블만 소유합니다. migration 계정 `obs_migrator`는 superuser가 아닌 `obs_owner` 멤버입니다. 앱 계정 `obs_api`는 DML 권한만 가집니다. 관리자(superuser)로 한 번 만들고, 비밀번호는 `psql`의 `\password <역할>`로 넣어 셸 이력에 남기지 않습니다.
+
+```sql
+CREATE ROLE obs_owner NOLOGIN;
+CREATE ROLE obs_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS IN ROLE obs_owner;
+CREATE ROLE obs_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+ALTER ROLE obs_api SET statement_timeout = '30s';
+ALTER ROLE obs_api SET idle_in_transaction_session_timeout = '60s';
+CREATE DATABASE obs_metadata OWNER obs_owner;
 ```
 
-앱의 `OBS_DATABASE_URL`에는 DML 권한만 가진 계정을 둡니다. migration 계정이 `obs_owner`, 앱 계정이 `obs_api`, DB가 `obs_metadata`라면 migration 뒤 다음 권한을 설정합니다.
+migration은 `obs_migrator`로 접속하고 세션 역할을 `obs_owner`로 바꿔 실행합니다. 그래야 테이블 소유자가 `obs_owner`가 됩니다.
+
+```bash
+OBS_DATABASE_URL='postgresql+psycopg://obs_migrator@<host>:5432/obs_metadata?options=-c%20role%3Dobs_owner' python -m alembic upgrade head
+```
+
+migration 뒤 같은 접속(세션 역할 `obs_owner`)으로 앱 권한을 줍니다.
 
 ```sql
 GRANT CONNECT ON DATABASE obs_metadata TO obs_api;
@@ -87,6 +103,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE obs_owner IN SCHEMA public
 REVOKE INSERT, UPDATE, DELETE ON public.alembic_version FROM obs_api;
 ```
 
+앱의 `OBS_DATABASE_URL`에는 `obs_api`를 씁니다. 앱은 새 연결마다 로그인 역할을 확인해 superuser, CREATEROLE, BYPASSRLS 역할이면 연결을 거부하고 `503 BACKEND_UNAVAILABLE`(`reason: privileged_role`)을 돌려줍니다. DB 호스트가 localhost나 Unix 소켓이 아니면 URL에 `sslmode=verify-full`(또는 `verify-ca`)과 `sslrootcert=<CA 파일>`이 있어야 기동합니다. 서버 인증서를 검증하지 않는 `require`는 허용하지 않습니다.
+
+DB 비밀번호는 코드, 매니페스트, compose 파일에 평문으로 두지 않습니다.
+
+- Kubernetes: URL 전체를 Secret에 두고 `secretKeyRef`로 주입합니다. `optional: true`는 쓰지 않습니다.
+- Docker, VM: 환경 변수는 `docker inspect`와 프로세스 환경에 보입니다. URL에서 비밀번호를 빼고 libpq 비밀번호 파일을 씁니다. URL에 `passfile=/run/secrets/obs-pgpass`를 붙이거나 `PGPASSFILE`을 지정합니다. 파일은 `호스트:포트:DB:사용자:비밀번호` 한 줄이고, Linux에서는 그룹과 다른 사용자 권한이 없어야(`0600`) libpq가 읽습니다.
+
 페이지 cursor를 쓰는 경로는 `OBS_CURSOR_SECRET`(32자 이상, 모든 replica 공통)이 필요합니다. 없으면 `503 CURSOR_NOT_CONFIGURED`입니다.
 
 ## 테스트
@@ -99,9 +122,10 @@ PostgreSQL 통합 테스트는 `OBS_TEST_DATABASE_URL`에 테스트 DB 소유자
 
 ## 배포 시 확인
 
-- `OBS_AUTH_MODE=oidc`를 사용하고 Swagger용 public client에 PKCE와 정확한 redirect URI(`/docs/oauth2-redirect`)를 등록합니다.
+- `OBS_AUTH_MODE=oidc`(기본값)를 사용합니다. Swagger를 열 때만 `OBS_API_DOCS=true`로 켜고, Swagger용 public client에 PKCE와 정확한 redirect URI(`/docs/oauth2-redirect`)를 등록합니다.
 - `OBS_READY_REQUIRED_SOURCES`에 배포 역할에 필요한 원천을 지정합니다. 기본값은 `postgresql,tsdb,kubernetes,loki,pyroscope`입니다.
 - gateway에서 prefix를 제거하면 `python -m app --root-path /obs`처럼 외부 prefix를 전달합니다.
+- 요청 본문은 `OBS_MAX_BODY_BYTES`(기본 64KiB)를 넘으면 인증과 본문 파싱 전에 `413 PAYLOAD_TOO_LARGE`로 거부합니다. gateway에도 같은 값 이하로 상한을 둡니다.
 - rate limit, CORS, 네트워크 접근 제어는 gateway 쪽에서 설정합니다.
 
 ## 구조

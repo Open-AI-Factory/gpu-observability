@@ -21,6 +21,10 @@ if not 2 <= DB_POOL_SIZE <= 100 or not 0 < DB_POOL_TIMEOUT_SECONDS <= 60:
 READY_REQUIRED_SOURCES = frozenset(s.strip() for s in os.getenv('OBS_READY_REQUIRED_SOURCES', 'postgresql,tsdb,kubernetes,loki,pyroscope').split(',') if s.strip())
 if not READY_REQUIRED_SOURCES or not READY_REQUIRED_SOURCES <= {'postgresql','tsdb','kubernetes','loki','pyroscope'}:
     raise ValueError('OBS_READY_REQUIRED_SOURCES must be a nonempty subset of postgresql,tsdb,kubernetes,loki,pyroscope')
+# Request body cap, enforced before routing, authentication and body parsing (413 above it).
+MAX_BODY_BYTES = int(os.getenv("OBS_MAX_BODY_BYTES", "65536"))
+if not 1024 <= MAX_BODY_BYTES <= 16 * 1024 * 1024:
+    raise ValueError("OBS_MAX_BODY_BYTES must be 1024..16777216")
 BACKEND_TIMEOUT_SECONDS = float(os.getenv("OBS_BACKEND_TIMEOUT_SECONDS", "5"))
 BACKEND_MAX_BYTES = int(os.getenv("OBS_BACKEND_MAX_BYTES", "16777216"))
 TSDB_MAX_SERIES = int(os.getenv("OBS_TSDB_MAX_SERIES", "5000"))
@@ -76,10 +80,14 @@ CURSOR_LIMIT_DEFAULT = int(os.getenv("OBS_CURSOR_LIMIT_DEFAULT", "100"))
 CURSOR_SECRET = os.getenv("OBS_CURSOR_SECRET", "")
 
 # --- auth ----------------------------------------------------------------------
-# dev  : this service issues HS256 tokens for OBS_DEV_USERS (prototype only).
+# dev  : this service issues HS256 tokens for OBS_DEV_USERS (local development only; must be set explicitly).
 # oidc : tokens come directly from Keycloak; this API only verifies its JWKS (RS256).
-AUTH_MODE = os.getenv("OBS_AUTH_MODE", "dev").lower()
+# Unset or empty means production: oidc. Startup refuses an unknown mode or incomplete settings (deps/auth.py).
+AUTH_MODE = (os.getenv("OBS_AUTH_MODE") or "oidc").strip().lower()
 TOKEN_TTL_SECONDS = int(os.getenv("OBS_TOKEN_TTL_SECONDS", "3600"))
+# Swagger UI, ReDoc and /openapi.json: on in dev mode, otherwise only with OBS_API_DOCS=true.
+# The contract stays available offline: python -m app.components openapi <component>.
+API_DOCS = (os.getenv("OBS_API_DOCS") or ("true" if AUTH_MODE == "dev" else "false")).strip().lower() == "true"
 
 # No defaults: dev mode refuses to start without a unique secret (>= 32 bytes), and has no accounts unless set.
 DEV_JWT_SECRET = os.getenv("OBS_JWT_SECRET", "")

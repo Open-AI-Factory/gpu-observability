@@ -1,6 +1,13 @@
 from fastapi.testclient import TestClient
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
 import time
 
+import fastapi.routing
 import httpx
 import pytest
 from joserfc import jwt
@@ -15,23 +22,78 @@ from tests.test_smoke import bearer, login
 client = TestClient(app)
 
 
-@pytest.mark.parametrize("mode,secret,starts", [
-    ("dev", "", False),
-    ("dev", "short-dev-secret", False),
-    ("dev", "test-only-signing-key-0123456789abcdef", True),
-    ("oidc", "", True),
+RANDOM_KEY = secrets.token_urlsafe(32)
+
+
+@pytest.mark.parametrize("mode,secret,issuer,error", [
+    ("dev", "", "", "OBS_JWT_SECRET"),
+    ("dev", "short-dev-secret", "", "OBS_JWT_SECRET"),
+    ("dev", "please-change-me-before-sharing-this-key", "", "OBS_JWT_SECRET"),  # long enough, still example text
+    ("dev", "<jwt-secret-generated-with-secrets-module>", "", "OBS_JWT_SECRET"),
+    ("dev", "ab" * 24, "", "OBS_JWT_SECRET"),  # repeated characters
+    ("dev", RANDOM_KEY, "", None),
+    ("oidc", "", "", "OBS_OIDC_ISSUER"),
+    ("oidc", "", "https://issuer.example/realm", None),
+    ("typo", RANDOM_KEY, "https://issuer.example/realm", "OBS_AUTH_MODE"),
 ])
-def test_dev_mode_refuses_missing_or_short_secret(monkeypatch, mode, secret, starts):
+def test_startup_fails_closed_on_unsafe_auth_settings(monkeypatch, mode, secret, issuer, error):
     monkeypatch.setattr(settings, "AUTH_MODE", mode)
     monkeypatch.setattr(settings, "DEV_JWT_SECRET", secret)
+    monkeypatch.setattr(settings, "OIDC_ISSUER", issuer)
+    monkeypatch.setattr(settings, "OIDC_JWKS_URL", issuer and issuer + "/protocol/openid-connect/certs")
     monkeypatch.setattr(settings, "KUBE_API_URL", "")
-    if starts:
+    if error is None:
         with TestClient(app):
             pass
         return
-    with pytest.raises(RuntimeError, match="OBS_JWT_SECRET") as error, TestClient(app):
+    with pytest.raises(RuntimeError, match=error) as raised, TestClient(app):
         pass
-    assert not secret or secret not in str(error.value)
+    assert not secret or secret not in str(raised.value)
+
+
+def run_app(env: dict, code: str) -> dict:
+    """Import the app in a fresh process: AUTH_MODE and API_DOCS are read once at import time."""
+    base = {k: v for k, v in os.environ.items() if not k.startswith("OBS_")}
+    out = subprocess.check_output([sys.executable, "-c", code], env={**base, "OBS_KUBE_API_URL": "", **env}, text=True)
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def test_unset_auth_mode_means_oidc_and_refuses_to_start_without_issuer():
+    code = """
+import json
+from fastapi.testclient import TestClient
+from app import settings
+from app.main import app
+try:
+    with TestClient(app):
+        error = None
+except RuntimeError as exc:
+    error = str(exc)
+print(json.dumps({'mode': settings.AUTH_MODE, 'error': error}))
+"""
+    data = run_app({"OBS_JWT_SECRET": RANDOM_KEY, "OBS_DEV_USERS": "u:p:obs.admin"}, code)
+    assert data["mode"] == "oidc" and "OBS_OIDC_ISSUER" in data["error"]
+    assert RANDOM_KEY not in data["error"]
+
+
+DOCS_PROBE = """
+import json
+from fastapi.testclient import TestClient
+from app.main import app
+client = TestClient(app)
+print(json.dumps({p: client.get(p).status_code for p in ('/docs', '/redoc', '/openapi.json', '/docs/oauth2-redirect', '/healthz')}))
+"""
+OIDC_ENV = {"OBS_AUTH_MODE": "oidc", "OBS_OIDC_ISSUER": "https://issuer.example/realm"}
+
+
+def test_api_docs_are_off_by_default_outside_dev():
+    assert run_app(OIDC_ENV, DOCS_PROBE) == {"/docs": 404, "/redoc": 404, "/openapi.json": 404, "/docs/oauth2-redirect": 404, "/healthz": 200}
+    assert run_app({**OIDC_ENV, "OBS_API_DOCS": "yes"}, DOCS_PROBE)["/openapi.json"] == 404  # only "true" opts in
+
+
+def test_api_docs_can_be_opted_in_explicitly():
+    assert set(run_app({**OIDC_ENV, "OBS_API_DOCS": "true"}, DOCS_PROBE).values()) == {200}
+    assert set(run_app({"OBS_AUTH_MODE": "dev", "OBS_JWT_SECRET": RANDOM_KEY}, DOCS_PROBE).values()) == {200}
 
 
 def test_no_token_is_401_with_error_body():
@@ -188,6 +250,46 @@ def test_oidc_never_proxies_user_passwords(monkeypatch):
     monkeypatch.setattr(httpx, "post", unexpected)
     r = client.post("/api/v1/auth/token", data={"username": "u", "password": "p"})
     assert r.status_code == 404
+
+
+# Reachable without a token. Every other route must answer 401 or 403 before touching a source.
+PUBLIC_ROUTES = {"/healthz", "/readyz", "/api/v1/auth/scopes", "/api/v1/auth/token",
+                 "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+
+
+def app_routes() -> list[tuple[str, set[str]]]:
+    # Newer FastAPI nests included routers; iter_route_contexts flattens them with their prefixes.
+    flatten = getattr(fastapi.routing, "iter_route_contexts", None)
+    routes = flatten(app.routes) if flatten else app.routes
+    return [(r.path, set(r.methods)) for r in routes if getattr(r, "methods", None)]
+
+
+def test_every_route_requires_a_token_except_the_public_list():
+    routes = app_routes()
+    checked = 0
+    for path, methods in routes:
+        if path in PUBLIC_ROUTES:
+            continue
+        url = re.sub(r"\{[^}]+\}", "x", path)
+        for method in methods - {"HEAD", "OPTIONS"}:
+            assert client.request(method, url).status_code in (401, 403), f"{method} {path} answers without a token"
+            checked += 1
+    # Guard against a flattening change that would silently check nothing.
+    assert checked >= 50 and {"/api/v1/profile-sessions", "/api/v1/events", "/api/v1/auth/me"} <= {p for p, _ in routes}
+
+
+def test_oversized_body_is_rejected_before_authentication():
+    json_type = {"Content-Type": "application/json"}
+    big = b'{"x":"' + b"a" * settings.MAX_BODY_BYTES + b'"}'
+    r = client.post("/api/v1/profile-sessions", content=big, headers=json_type)
+    assert r.status_code == 413 and r.json()["code"] == "PAYLOAD_TOO_LARGE"
+    assert r.json()["correlation_id"] == r.headers["X-GPUORC-Correlation-Id"]
+    # Without Content-Length (chunked) the body is counted as it streams.
+    chunks = (b"a" * 8192 for _ in range(settings.MAX_BODY_BYTES // 8192 + 2))
+    r = client.post("/api/v1/profile-sessions", content=chunks, headers=json_type)
+    assert r.status_code == 413 and r.json()["code"] == "PAYLOAD_TOO_LARGE"
+    # Within the cap, authentication still answers first.
+    assert client.post("/api/v1/profile-sessions", json={"workload_id": "w"}).status_code == 401
 
 
 def test_invalid_mode_fails_closed(monkeypatch):
