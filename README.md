@@ -72,11 +72,24 @@ GET /api/v1/clusters/<cluster_uid>/topology
 
 스키마는 Alembic으로 관리합니다. API 기동은 migration을 실행하지 않습니다.
 
-```bash
-OBS_DATABASE_URL=<migration 계정 URL> python -m alembic upgrade head
+역할은 셋으로 나눕니다. 소유 역할 `obs_owner`는 로그인하지 않고 스키마와 테이블만 소유합니다. migration 계정 `obs_migrator`는 superuser가 아닌 `obs_owner` 멤버입니다. 앱 계정 `obs_api`는 DML 권한만 가집니다. 관리자(superuser)로 한 번 만들고, 비밀번호는 `psql`의 `\password <역할>`로 넣어 셸 이력에 남기지 않습니다.
+
+```sql
+CREATE ROLE obs_owner NOLOGIN;
+CREATE ROLE obs_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS IN ROLE obs_owner;
+CREATE ROLE obs_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+ALTER ROLE obs_api SET statement_timeout = '30s';
+ALTER ROLE obs_api SET idle_in_transaction_session_timeout = '60s';
+CREATE DATABASE obs_metadata OWNER obs_owner;
 ```
 
-앱의 `OBS_DATABASE_URL`에는 DML 권한만 가진 계정을 둡니다. 앱은 새 연결마다 로그인 역할을 확인해 superuser, CREATEROLE, BYPASSRLS 역할이면 연결을 거부하고 `503 BACKEND_UNAVAILABLE`(`reason: privileged_role`)을 돌려줍니다. DB 호스트가 localhost나 Unix 소켓이 아니면 URL에 `sslmode=verify-full`(또는 `verify-ca`)과 `sslrootcert=<CA 파일>`이 있어야 기동합니다. 서버 인증서를 검증하지 않는 `require`는 허용하지 않습니다. migration 계정이 `obs_owner`, 앱 계정이 `obs_api`, DB가 `obs_metadata`라면 migration 뒤 다음 권한을 설정합니다.
+migration은 `obs_migrator`로 접속하고 세션 역할을 `obs_owner`로 바꿔 실행합니다. 그래야 테이블 소유자가 `obs_owner`가 됩니다.
+
+```bash
+OBS_DATABASE_URL='postgresql+psycopg://obs_migrator@<host>:5432/obs_metadata?options=-c%20role%3Dobs_owner' python -m alembic upgrade head
+```
+
+migration 뒤 같은 접속(세션 역할 `obs_owner`)으로 앱 권한을 줍니다.
 
 ```sql
 GRANT CONNECT ON DATABASE obs_metadata TO obs_api;
@@ -89,6 +102,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE obs_owner IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO obs_api;
 REVOKE INSERT, UPDATE, DELETE ON public.alembic_version FROM obs_api;
 ```
+
+앱의 `OBS_DATABASE_URL`에는 `obs_api`를 씁니다. 앱은 새 연결마다 로그인 역할을 확인해 superuser, CREATEROLE, BYPASSRLS 역할이면 연결을 거부하고 `503 BACKEND_UNAVAILABLE`(`reason: privileged_role`)을 돌려줍니다. DB 호스트가 localhost나 Unix 소켓이 아니면 URL에 `sslmode=verify-full`(또는 `verify-ca`)과 `sslrootcert=<CA 파일>`이 있어야 기동합니다. 서버 인증서를 검증하지 않는 `require`는 허용하지 않습니다.
+
+DB 비밀번호는 코드, 매니페스트, compose 파일에 평문으로 두지 않습니다.
+
+- Kubernetes: URL 전체를 Secret에 두고 `secretKeyRef`로 주입합니다. `optional: true`는 쓰지 않습니다.
+- Docker, VM: 환경 변수는 `docker inspect`와 프로세스 환경에 보입니다. URL에서 비밀번호를 빼고 libpq 비밀번호 파일을 씁니다. URL에 `passfile=/run/secrets/obs-pgpass`를 붙이거나 `PGPASSFILE`을 지정합니다. 파일은 `호스트:포트:DB:사용자:비밀번호` 한 줄이고, Linux에서는 그룹과 다른 사용자 권한이 없어야(`0600`) libpq가 읽습니다.
 
 페이지 cursor를 쓰는 경로는 `OBS_CURSOR_SECRET`(32자 이상, 모든 replica 공통)이 필요합니다. 없으면 `503 CURSOR_NOT_CONFIGURED`입니다.
 
