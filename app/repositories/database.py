@@ -2,11 +2,26 @@
 
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.errors import ApiError
 from app import settings
+
+# The login role (session_user), not a role switched to later: these attributes bypass every grant.
+PRIVILEGED_ROLE_SQL = "SELECT rolsuper OR rolcreaterole OR rolbypassrls FROM pg_roles WHERE rolname = session_user"
+
+
+def reject_privileged_role(dbapi_connection, _record) -> None:
+    """Fail closed on every new connection: the API must log in with a DML-only role, never a superuser."""
+    with dbapi_connection.cursor() as cursor:
+        cursor.execute(PRIVILEGED_ROLE_SQL)
+        privileged = cursor.fetchone()[0]
+    dbapi_connection.rollback()
+    if privileged:
+        dbapi_connection.close()
+        raise ApiError(503, "BACKEND_UNAVAILABLE", "metadata database login role is privileged; use a DML-only role",
+                       {"backend": "metadata", "reason": "privileged_role"})
 
 
 class Database:
@@ -17,6 +32,8 @@ class Database:
             url, pool_size=settings.DB_POOL_SIZE, max_overflow=0, pool_timeout=settings.DB_POOL_TIMEOUT_SECONDS, pool_pre_ping=True,
             hide_parameters=True, connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000 -c lock_timeout=2000"},
         ) if url else None
+        if self.engine is not None:
+            event.listen(self.engine, "connect", reject_privileged_role)
 
     @contextmanager
     def transaction(self):

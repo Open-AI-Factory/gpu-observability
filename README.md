@@ -76,7 +76,7 @@ GET /api/v1/clusters/<cluster_uid>/topology
 OBS_DATABASE_URL=<migration 계정 URL> python -m alembic upgrade head
 ```
 
-앱의 `OBS_DATABASE_URL`에는 DML 권한만 가진 계정을 둡니다. migration 계정이 `obs_owner`, 앱 계정이 `obs_api`, DB가 `obs_metadata`라면 migration 뒤 다음 권한을 설정합니다.
+앱의 `OBS_DATABASE_URL`에는 DML 권한만 가진 계정을 둡니다. 앱은 새 연결마다 로그인 역할을 확인해 superuser, CREATEROLE, BYPASSRLS 역할이면 연결을 거부하고 `503 BACKEND_UNAVAILABLE`(`reason: privileged_role`)을 돌려줍니다. migration 계정이 `obs_owner`, 앱 계정이 `obs_api`, DB가 `obs_metadata`라면 migration 뒤 다음 권한을 설정합니다.
 
 ```sql
 GRANT CONNECT ON DATABASE obs_metadata TO obs_api;
