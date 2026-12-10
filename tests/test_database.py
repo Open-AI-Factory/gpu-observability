@@ -52,6 +52,28 @@ def test_privileged_login_role_is_refused_on_connect():
     assert refused.closed and error.value.status_code == 503 and error.value.details["reason"] == "privileged_role"
 
 
+@pytest.mark.parametrize("url,allowed", [
+    ("postgresql+psycopg://u:s3cretpw@127.0.0.1:55432/db", True),
+    ("postgresql+psycopg://u:s3cretpw@localhost/db", True),
+    ("postgresql+psycopg://u:s3cretpw@[::1]:5432/db", True),
+    ("postgresql+psycopg://u:s3cretpw@/db?host=/var/run/postgresql", True),
+    ("postgresql+psycopg://u:s3cretpw@db.internal:5432/db?sslmode=verify-full&sslrootcert=/run/ca.crt", True),
+    ("postgresql+psycopg://u:s3cretpw@10.0.0.5/db?sslmode=verify-ca&sslrootcert=/run/ca.crt", True),
+    ("postgresql+psycopg://u:s3cretpw@db.internal:5432/db", False),
+    ("postgresql+psycopg://u:s3cretpw@db.internal:5432/db?sslmode=require", False),  # encrypted but server not verified
+    ("postgresql+psycopg://u:s3cretpw@db.internal:5432/db?sslmode=prefer", False),
+    ("postgresql+psycopg://u:s3cretpw@127.0.0.1/db?host=db.internal", False),
+    ("postgresql+psycopg://u:s3cretpw@localhost/db?host=localhost,db.internal", False),
+])
+def test_remote_database_requires_verified_tls(url, allowed):
+    if allowed:
+        Database(url).close()
+        return
+    with pytest.raises(ValueError, match="sslmode=verify-full") as error:
+        Database(url)
+    assert "s3cretpw" not in str(error.value) and "db.internal" not in str(error.value)
+
+
 def test_real_login_roles_are_checked_on_connect(database):
     url = database.engine.url
     with database.engine.connect() as connection:

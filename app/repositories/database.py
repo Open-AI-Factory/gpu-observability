@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, make_url, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.errors import ApiError
@@ -24,10 +24,37 @@ def reject_privileged_role(dbapi_connection, _record) -> None:
                        {"backend": "metadata", "reason": "privileged_role"})
 
 
+LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1"}
+VERIFIED_SSLMODES = {"verify-full", "verify-ca"}
+
+
+def _values(value) -> list[str]:
+    return [] if value is None else [value] if isinstance(value, str) else list(value)
+
+
+def _is_local(host: str) -> bool:
+    """Unix socket path, loopback name or address, optionally with ':port'. Anything unclear counts as remote."""
+    bare = host.strip().strip("[]")
+    return bare.startswith("/") or bare in LOCAL_HOSTS or bare.rsplit(":", 1)[0] in LOCAL_HOSTS
+
+
+def require_tls_for_remote(url: str) -> None:
+    """A remote database must be reached over TLS with a verified server certificate (libpq sslmode)."""
+    parsed = make_url(url)
+    hosts = [h for raw in _values(parsed.host) + _values(parsed.query.get("host")) for h in raw.split(",")]
+    sslmode = (_values(parsed.query.get("sslmode")) or [""])[-1]
+    if not all(_is_local(h) for h in hosts) and sslmode not in VERIFIED_SSLMODES:
+        # The message never echoes the URL: it carries the password.
+        raise ValueError("OBS_DATABASE_URL points to a remote host; add sslmode=verify-full (or verify-ca) "
+                         "and sslrootcert=<CA file> to the URL")
+
+
 class Database:
     def __init__(self, url: str):
         if url and not url.startswith("postgresql+psycopg://"):
             raise ValueError("OBS_DATABASE_URL must use postgresql+psycopg")
+        if url:
+            require_tls_for_remote(url)
         self.engine = create_engine(
             url, pool_size=settings.DB_POOL_SIZE, max_overflow=0, pool_timeout=settings.DB_POOL_TIMEOUT_SECONDS, pool_pre_ping=True,
             hide_parameters=True, connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000 -c lock_timeout=2000"},
