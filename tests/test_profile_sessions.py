@@ -198,6 +198,30 @@ def test_one_namespace_cannot_hold_every_cluster_slot(profile_api, monkeypatch):
     assert client.post('/api/v1/profile-sessions', json={**body, 'workload_id': second}, headers=admin).status_code == 201
 
 
+def test_session_list_filters_paging_and_tenant_visibility(profile_api):
+    client, admin, viewer, save, database, now, kube, running, _ = profile_api
+    session = client.post('/api/v1/profile-sessions', json={'workload_id': train(save, running), 'mode': 'detailed', 'trigger_source': 'aiops'},
+                          headers=admin).json()['data']
+    sid, target = session['profiling_session_id'], session['target']
+
+    def listed(headers, **params):
+        body = client.get('/api/v1/profile-sessions', params=params, headers=headers).json()
+        return body['meta']['total'], [row['profiling_session_id'] for row in body['data']]
+
+    every = {'workload_id': target['workload_id'], 'run_id': target['run_id'], 'state': 'active', 'mode': 'detailed', 'trigger_source': 'aiops'}
+    assert listed(admin) == listed(admin, **every) == (1, [sid])
+    for name, other in [('workload_id', 'other'), ('run_id', 'other'), ('state', 'stopped'), ('mode', 'diagnostic'), ('trigger_source', 'user_api')]:
+        assert listed(admin, **{**every, name: other}) == (0, []), name
+    assert listed(admin, page=2, limit=1) == (1, [])  # an empty page still reports the total
+    # The fixture grants viewer ns-a from a day before the session.
+    assert listed(viewer, **every) == (1, [sid]) and client.get(f'/api/v1/profile-sessions/{sid}', headers=viewer).status_code == 200
+    # A grant that starts after the session was created does not reveal it.
+    with database.transaction() as connection:
+        connection.execute(text("UPDATE tenant_bindings SET valid_time=tstzrange(now(),NULL,'[)') WHERE binding_id='grant'"))
+    assert listed(viewer) == (0, [])
+    assert client.get(f'/api/v1/profile-sessions/{sid}', headers=viewer).json()['code'] == 'TENANT_ACCESS_DENIED'
+
+
 def test_session_admission_rejects_wrong_targets_and_scope(profile_api, monkeypatch):
     client, admin, viewer, save, database, now, kube, running, _ = profile_api
     job = save('Job', 'job-wait', 'wait')
