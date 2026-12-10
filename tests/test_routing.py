@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -56,6 +57,28 @@ def test_time_range_validation():
         )
     assert r.status_code == 400
     assert r.json()["code"] == "INVALID_TIME_RANGE"
+
+
+@pytest.mark.parametrize("path,params,code", [
+    # 0001-01-01T00:30Z minus the default hour used to overflow into a 500.
+    ("/api/v1/gpus/GPU-abc/metrics", {"end": "0001-01-01T00:30:00Z"}, "INVALID_TIME_RANGE"),
+    ("/api/v1/gpus/GPU-abc/metrics", {"start": "2099-12-31T23:00:00Z", "end": "2100-01-01T00:30:00Z"}, "INVALID_TIME_RANGE"),
+    ("/api/v1/gpus/GPU-abc/instances", {"as_of": "1999-12-31T23:59:59Z"}, "INVALID_TIME_RANGE"),
+    ("/api/v1/nodes", {"page": 1001}, "INVALID_PARAMETER"),
+])
+def test_out_of_range_time_and_page_are_400(path, params, code):
+    with TestClient(app) as started:
+        r = started.get(path, params=params, headers=bearer(login("admin", "admin")))
+    assert r.status_code == 400 and r.json()["code"] == code, r.text
+
+
+def test_correlation_id_is_echoed_only_when_well_formed():
+    valid = client.get("/healthz", headers={"X-GPUORC-Correlation-Id": "req_01:a.b-c"})
+    assert valid.headers["X-GPUORC-Correlation-Id"] == "req_01:a.b-c"
+    for value in ("a" * 65, 'a b"c', "<script>"):
+        echoed = client.get("/api/v1/clusters", headers={"X-GPUORC-Correlation-Id": value})
+        cid = echoed.headers["X-GPUORC-Correlation-Id"]
+        assert cid != value and len(cid) == 36 and echoed.json()["correlation_id"] == cid
 
 
 def test_query_validation_is_400_and_body_validation_is_422():

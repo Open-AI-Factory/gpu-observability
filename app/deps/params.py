@@ -13,10 +13,21 @@ from app.schemas.errors import ApiError
 from app.schemas.envelope import UTCDateTime
 
 QueryItem = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\s,]+$")]
+# Query timestamps outside this range are rejected before any date arithmetic can overflow.
+EARLIEST = datetime(2000, 1, 1, tzinfo=timezone.utc)
+LATEST = datetime(2100, 1, 1, tzinfo=timezone.utc)
+# Offset paging stops here (at most PAGE_MAX * PAGE_LIMIT_MAX rows deep); narrow the filters or time range instead.
+PAGE_MAX = 1000
+
+
+def in_range(value: datetime) -> datetime:
+    if not EARLIEST <= value < LATEST:
+        raise ApiError(400, "INVALID_TIME_RANGE", "timestamps must be in [2000-01-01, 2100-01-01)")
+    return value
 
 
 def at_time(as_of: UTCDateTime | None = Query(None, description="Timezone required; normalized to UTC. Omitted means current state")) -> datetime | None:
-    return as_of
+    return as_of if as_of is None else in_range(as_of)
 
 
 class Aggregation(str, Enum):
@@ -51,8 +62,8 @@ def time_window(
     for value in (start, end):
         if value is not None and value.utcoffset() is None:
             raise ApiError(400, "INVALID_TIME_RANGE", "timestamps must include a timezone")
-    end = end.astimezone(timezone.utc) if end is not None else datetime.now(timezone.utc)
-    start = start.astimezone(timezone.utc) if start is not None else end - timedelta(hours=1)
+    end = in_range(end.astimezone(timezone.utc)) if end is not None else datetime.now(timezone.utc)
+    start = in_range(start.astimezone(timezone.utc)) if start is not None else end - timedelta(hours=1)
     if start >= end:
         raise ApiError(400, "INVALID_TIME_RANGE", "start must be earlier than end", {"start": str(start), "end": str(end)})
     return TimeWindow(start, end)
@@ -99,7 +110,7 @@ class Page:
 
 
 def page(
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=PAGE_MAX),
     limit: int = Query(settings.PAGE_LIMIT_DEFAULT, ge=1, le=settings.PAGE_LIMIT_MAX),
 ) -> Page:
     return Page(page, limit)
