@@ -112,6 +112,21 @@ def test_bad_password_is_401():
     assert r.json()["code"] == "INVALID_CREDENTIALS"
 
 
+def test_repeated_login_failures_are_throttled_per_username(monkeypatch):
+    from app.routers import auth as auth_router
+    monkeypatch.setattr(auth_router, "_failures", {})
+    attempt = lambda user, password: client.post("/api/v1/auth/token", data={"username": user, "password": password})
+    assert [attempt("viewer", "wrong").status_code for _ in range(5)] == [401] * 5
+    locked = attempt("viewer", "viewer")  # even the right password waits
+    assert locked.status_code == 429 and locked.json()["code"] == "RATE_LIMITED" and 1 <= int(locked.headers["Retry-After"]) <= 300
+    assert attempt("admin", "admin").status_code == 200  # other accounts are not affected
+    auth_router._failures["viewer"] = [t - 301 for t in auth_router._failures["viewer"]]
+    assert attempt("viewer", "viewer").status_code == 200 and "viewer" not in auth_router._failures
+    # Random names cannot grow the table: once full, new names wait.
+    monkeypatch.setattr(auth_router, "LOGIN_TRACKED_NAMES", 2)
+    assert [attempt(name, "x").status_code for name in ("n1", "n2", "n3")] == [401, 401, 429]
+
+
 def test_swagger_style_token_request():
     # Swagger UI posts grant_type/client_id along with the credentials
     r = client.post(

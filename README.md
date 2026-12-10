@@ -32,7 +32,7 @@ python -m app --env-file .env
 | `oidc` | Keycloak이 직접 발급. 사용자와 Swagger는 Authorization Code + PKCE, 외부 서비스는 client credentials | Keycloak JWKS(RS256), `iss`, `aud`, `sub`, `exp` 필수 |
 
 - `OBS_AUTH_MODE`가 없거나 비어 있으면 `oidc`로 동작합니다. `oidc`인데 `OBS_OIDC_ISSUER`가 없거나 모드 값이 잘못됐으면 서버가 기동하지 않습니다.
-- `dev` 모드는 로컬 개발 전용이며 `OBS_AUTH_MODE=dev`로 직접 켭니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이거나, 예시 문구(`change-me` 등)나 반복 문자로 되어 있으면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다.
+- `dev` 모드는 로컬 개발 전용이며 `OBS_AUTH_MODE=dev`로 직접 켭니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이거나, 예시 문구(`change-me` 등)나 반복 문자로 되어 있으면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다. 같은 사용자 이름으로 5분 안에 5번 실패하면 그 이름은 남은 시간 동안 `429 RATE_LIMITED`(`Retry-After`)를 받습니다.
 - 운영 배포는 `oidc` 모드를 사용합니다. 이 모드에서는 로컬 계정과 `/auth/token`이 없습니다.
 - `/docs`, `/redoc`, `/openapi.json`은 dev 모드에서만 열립니다. 다른 모드에서 열려면 `OBS_API_DOCS=true`를 지정합니다(인증 gateway 뒤에서만). 계약 파일은 `python -m app.components openapi <component>`로 서버 없이 만듭니다.
 - `oidc` 모드에서 `obs.admin`은 이 API client(`OBS_OIDC_CLIENT_ID`)의 client role로만 인정합니다. 토큰의 `scope` 클레임과 realm role에 있는 `obs.admin`은 무시합니다. realm role은 같은 realm의 모든 client가 공유하기 때문입니다. Keycloak에서 `obs.admin`을 사용자가 요청할 수 있는 client scope로 두지 않습니다.
