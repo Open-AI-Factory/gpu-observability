@@ -21,6 +21,10 @@ if not 2 <= DB_POOL_SIZE <= 100 or not 0 < DB_POOL_TIMEOUT_SECONDS <= 60:
 READY_REQUIRED_SOURCES = frozenset(s.strip() for s in os.getenv('OBS_READY_REQUIRED_SOURCES', 'postgresql,tsdb,kubernetes,loki,pyroscope').split(',') if s.strip())
 if not READY_REQUIRED_SOURCES or not READY_REQUIRED_SOURCES <= {'postgresql','tsdb','kubernetes','loki','pyroscope'}:
     raise ValueError('OBS_READY_REQUIRED_SOURCES must be a nonempty subset of postgresql,tsdb,kubernetes,loki,pyroscope')
+# Request body cap, enforced before routing, authentication and body parsing (413 above it).
+MAX_BODY_BYTES = int(os.getenv("OBS_MAX_BODY_BYTES", "65536"))
+if not 1024 <= MAX_BODY_BYTES <= 16 * 1024 * 1024:
+    raise ValueError("OBS_MAX_BODY_BYTES must be 1024..16777216")
 BACKEND_TIMEOUT_SECONDS = float(os.getenv("OBS_BACKEND_TIMEOUT_SECONDS", "5"))
 BACKEND_MAX_BYTES = int(os.getenv("OBS_BACKEND_MAX_BYTES", "16777216"))
 TSDB_MAX_SERIES = int(os.getenv("OBS_TSDB_MAX_SERIES", "5000"))

@@ -105,6 +105,7 @@ PostgreSQL 통합 테스트는 `OBS_TEST_DATABASE_URL`에 테스트 DB 소유자
 - `OBS_AUTH_MODE=oidc`(기본값)를 사용합니다. Swagger를 열 때만 `OBS_API_DOCS=true`로 켜고, Swagger용 public client에 PKCE와 정확한 redirect URI(`/docs/oauth2-redirect`)를 등록합니다.
 - `OBS_READY_REQUIRED_SOURCES`에 배포 역할에 필요한 원천을 지정합니다. 기본값은 `postgresql,tsdb,kubernetes,loki,pyroscope`입니다.
 - gateway에서 prefix를 제거하면 `python -m app --root-path /obs`처럼 외부 prefix를 전달합니다.
+- 요청 본문은 `OBS_MAX_BODY_BYTES`(기본 64KiB)를 넘으면 인증과 본문 파싱 전에 `413 PAYLOAD_TOO_LARGE`로 거부합니다. gateway에도 같은 값 이하로 상한을 둡니다.
 - rate limit, CORS, 네트워크 접근 제어는 gateway 쪽에서 설정합니다.
 
 ## 구조

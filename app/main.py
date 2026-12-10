@@ -25,6 +25,7 @@ from app.services.quality import QualityCache
 
 from app.deps.auth import check_startup, require
 from app.deps.params import validate_query
+from app.middleware.body_limit import BodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.routers import (
     ai_platforms,
@@ -93,7 +94,8 @@ app = FastAPI(
     generate_unique_id_function=lambda route: f"{route.tags[0].replace('-', '_')}_{route.name}",
     lifespan=lifespan,
 )
-app.add_middleware(CorrelationIdMiddleware)
+app.add_middleware(BodyLimitMiddleware)
+app.add_middleware(CorrelationIdMiddleware)  # added last = outermost, so 413 replies carry the correlation id
 install_exception_handlers(app)
 
 app.include_router(ops.router)

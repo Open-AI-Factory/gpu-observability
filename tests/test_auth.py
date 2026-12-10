@@ -278,6 +278,20 @@ def test_every_route_requires_a_token_except_the_public_list():
     assert checked >= 50 and {"/api/v1/profile-sessions", "/api/v1/events", "/api/v1/auth/me"} <= {p for p, _ in routes}
 
 
+def test_oversized_body_is_rejected_before_authentication():
+    json_type = {"Content-Type": "application/json"}
+    big = b'{"x":"' + b"a" * settings.MAX_BODY_BYTES + b'"}'
+    r = client.post("/api/v1/profile-sessions", content=big, headers=json_type)
+    assert r.status_code == 413 and r.json()["code"] == "PAYLOAD_TOO_LARGE"
+    assert r.json()["correlation_id"] == r.headers["X-GPUORC-Correlation-Id"]
+    # Without Content-Length (chunked) the body is counted as it streams.
+    chunks = (b"a" * 8192 for _ in range(settings.MAX_BODY_BYTES // 8192 + 2))
+    r = client.post("/api/v1/profile-sessions", content=chunks, headers=json_type)
+    assert r.status_code == 413 and r.json()["code"] == "PAYLOAD_TOO_LARGE"
+    # Within the cap, authentication still answers first.
+    assert client.post("/api/v1/profile-sessions", json={"workload_id": "w"}).status_code == 401
+
+
 def test_invalid_mode_fails_closed(monkeypatch):
     monkeypatch.setattr(settings, "AUTH_MODE", "typo")
     assert client.post("/api/v1/auth/token", data={"username": "u", "password": "p"}).status_code == 503
