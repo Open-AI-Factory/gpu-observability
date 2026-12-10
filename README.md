@@ -32,10 +32,12 @@ python -m app --env-file .env
 | `oidc` | Keycloak이 직접 발급. 사용자와 Swagger는 Authorization Code + PKCE, 외부 서비스는 client credentials | Keycloak JWKS(RS256), `iss`, `aud`, `sub`, `exp` 필수 |
 
 - `OBS_AUTH_MODE`가 없거나 비어 있으면 `oidc`로 동작합니다. `oidc`인데 `OBS_OIDC_ISSUER`가 없거나 모드 값이 잘못됐으면 서버가 기동하지 않습니다.
-- `dev` 모드는 로컬 개발 전용이며 `OBS_AUTH_MODE=dev`로 직접 켭니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이거나, 예시 문구(`change-me` 등)나 반복 문자로 되어 있으면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다.
+- `dev` 모드는 로컬 개발 전용이며 `OBS_AUTH_MODE=dev`로 직접 켭니다. `OBS_JWT_SECRET`이 비어 있거나 32바이트 미만이거나, 예시 문구(`change-me` 등)나 반복 문자로 되어 있으면 서버가 기동하지 않습니다. 기본 계정은 없으며 `OBS_DEV_USERS`에 직접 지정합니다. 같은 사용자 이름으로 5분 안에 5번 실패하면 그 이름은 남은 시간 동안 `429 RATE_LIMITED`(`Retry-After`)를 받습니다.
 - 운영 배포는 `oidc` 모드를 사용합니다. 이 모드에서는 로컬 계정과 `/auth/token`이 없습니다.
 - `/docs`, `/redoc`, `/openapi.json`은 dev 모드에서만 열립니다. 다른 모드에서 열려면 `OBS_API_DOCS=true`를 지정합니다(인증 gateway 뒤에서만). 계약 파일은 `python -m app.components openapi <component>`로 서버 없이 만듭니다.
-- `oidc` 모드에서 `obs.admin`은 realm 또는 client role로만 인정합니다. 토큰의 `scope` 클레임에 있는 `obs.admin`은 무시합니다. Keycloak에서 `obs.admin`을 사용자가 요청할 수 있는 client scope로 두지 않습니다.
+- `oidc` 모드에서 `obs.admin`은 이 API client(`OBS_OIDC_CLIENT_ID`)의 client role로만 인정합니다. 토큰의 `scope` 클레임과 realm role에 있는 `obs.admin`은 무시합니다. realm role은 같은 realm의 모든 client가 공유하기 때문입니다. Keycloak에서 `obs.admin`을 사용자가 요청할 수 있는 client scope로 두지 않습니다.
+- `oidc` 모드에서 JWKS 주소(`OBS_OIDC_JWKS_URL`, 없으면 `OBS_OIDC_ISSUER`에서 만든 주소)는 https여야 기동합니다. http는 같은 호스트(`localhost`, `127.0.0.1`, `::1`)만 허용합니다.
+- dev 토큰 수명 `OBS_TOKEN_TTL_SECONDS`는 60~3600초만 허용합니다. 발급한 토큰을 폐기하는 목록이 없어 수명이 곧 노출 기간입니다.
 - scope: 일반 조회 `obs.read`, 프로파일링 세션 `obs.profile.write`, 결과 업로드 `obs.profile.upload`, 스케줄러 조회 `obs.scheduler.resolve`, 이벤트 `obs.events.pull`. `obs.admin`은 전체를 포함합니다. 목록은 `GET /api/v1/auth/scopes`에서 확인합니다.
 - 오류 본문은 `application/problem+json` 형식이며 확장 필드 `code`, `message`, `details`, `correlation_id`를 포함합니다. 요청 추적 헤더는 `X-GPUORC-Correlation-Id`입니다.
 
@@ -64,9 +66,9 @@ GET /api/v1/clusters/<cluster_uid>/topology
 - **GPU 조회**: DCGM 메트릭 카탈로그(`app/data/nvidia-dcgm.v1.json`)를 기준으로 표준 이름을 원천 메트릭에 연결합니다. 시계열 범위는 최대 7일이며 series와 point 예산을 넘으면 `429 SERIES_LIMIT_EXCEEDED`입니다. 원천 장애 시 cache를 최대 120초 보존하고 `partial` 또는 `stale`로 표시합니다.
 - **Kubernetes 수집**: `OBS_KUBE_API_URL`(또는 명시한 `OBS_KUBE_CONFIG`)을 설정하면 Namespace, Node, Pod, Job, controller, 허용 CRD, Event를 list/watch합니다. 저장은 UID, owner reference, 허용한 상태와 자원만 하며 env, command, args, 임의 annotation은 저장하지 않습니다. 수집기는 cluster별 advisory lock을 가진 replica 하나만 동작합니다.
 - **GPU 할당 이력**: DCGM exporter의 Pod decoration을 주기적으로 읽어 할당 구간을 기록합니다. Pod UID는 같은 이름의 Pod가 해당 Node에 있을 때만 확정하고 `identity_status=DERIVED`로 표시합니다. tenant 인가에는 검증된 구간만 사용합니다.
-- **프로파일링 세션**: 상세 수집(`detailed`)과 진단 수집(`diagnostic`)은 명시적 세션으로만 시작하며 자동 승격은 없습니다. 세션은 TTL(1~600초)과 동시 세션 상한을 가지며 `Idempotency-Key`를 지원합니다.
+- **프로파일링 세션**: 상세 수집(`detailed`)과 진단 수집(`diagnostic`)은 명시적 세션으로만 시작하며 자동 승격은 없습니다. 세션은 TTL(1~600초)과 동시 세션 상한(cluster `OBS_PROFILE_MAX_SESSIONS_PER_CLUSTER`, node, 대상 namespace `OBS_PROFILE_MAX_SESSIONS_PER_NAMESPACE` 기본 1)을 가지며 `Idempotency-Key`를 지원합니다.
 - **AI 런타임**: vLLM 메트릭으로 실행 중과 대기 중 요청, KV cache 사용률, TTFT, TPOT, ITL, E2E 지연, token 처리량을 반환합니다.
-- **tenant 범위**: 일반 계정은 issuer/subject binding의 namespace와 유효시간 안에서만 조회합니다.
+- **tenant 범위**: 일반 계정은 issuer/subject binding의 namespace와 유효시간 안에서만 조회합니다. 다른 tenant와 공유하는 노드의 OS, kernel, kubelet, container runtime 버전과 `system_uuid`는 비우고 `missing_reason=disabled_by_policy`로 표시합니다. 관측 snapshot은 principal별로 32개, 32MiB까지 보관하고 넘으면 오래된 것부터 지웁니다.
 
 ## PostgreSQL
 
@@ -127,6 +129,13 @@ PostgreSQL 통합 테스트는 `OBS_TEST_DATABASE_URL`에 테스트 DB 소유자
 - gateway에서 prefix를 제거하면 `python -m app --root-path /obs`처럼 외부 prefix를 전달합니다.
 - 요청 본문은 `OBS_MAX_BODY_BYTES`(기본 64KiB)를 넘으면 인증과 본문 파싱 전에 `413 PAYLOAD_TOO_LARGE`로 거부합니다. gateway에도 같은 값 이하로 상한을 둡니다.
 - rate limit, CORS, 네트워크 접근 제어는 gateway 쪽에서 설정합니다.
+- 감사 로그는 stdout에 JSON 한 줄씩(`"type":"audit"`, logger `obs.audit`) 나옵니다. 로그 수집기로 중앙에 모으고, 감사 로그가 끊기면 경보를 냅니다.
+  - `api.access`: `/api/v1` 요청마다 시각, correlation id, 원 IP, method, 경로, query, issuer와 sub, 상태 코드, 결과(`success`, `denied`, `failure`), 거부 코드(`code`, 토큰 오류면 `reason`)
+  - `auth.login`: dev 로그인 성공, 실패, 제한(`throttled`)과 입력한 사용자 이름
+  - `profile_session.create`, `profile_session.stop`: 요청자, 세션 ID, namespace UID, 대상
+  - `profile_session.labels`: Pod 라벨 적용과 제거, 대상 Pod, 실패 시 남은 Pod
+  - 비밀번호, 토큰, 요청 헤더는 기록하지 않습니다.
+- 원 IP는 앱이 직접 받은 연결의 주소입니다. gateway 뒤에서는 `python -m app --forwarded-allow-ips <gateway IP>`로 신뢰할 프록시를 지정해야 `X-Forwarded-For`의 주소가 기록됩니다.
 
 ## 구조
 
@@ -135,7 +144,8 @@ app/
 ├─ main.py            FastAPI 앱과 HTTP, PostgreSQL, Kubernetes, 품질 cache 수명 관리
 ├─ settings.py        환경변수 설정
 ├─ components.py      경로별 구성 단위(monitoring, profiling, analysis, common)
-├─ middleware/        correlation id
+├─ audit.py           감사 로그(JSON 한 줄, stdout)
+├─ middleware/        correlation id, 요청 감사 로그, 본문 크기 상한
 ├─ deps/              인증, tenant 인가, 시간과 페이지 파라미터, 서명 cursor
 ├─ adapters/          TSDB, Loki, Kubernetes list/watch, 카탈로그 로더, topology snapshot
 ├─ data/              DCGM 메트릭 카탈로그

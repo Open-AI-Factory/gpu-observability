@@ -107,6 +107,15 @@ def test_snapshot_storage_is_capped_per_principal(observation_api,monkeypatch):
         assert response.status_code==200,response.text
     with db.transaction() as conn:
         assert conn.scalar(text('SELECT count(*) FROM query_snapshots'))==2
+    # Bytes are capped too: a budget that fits one page keeps only the newest snapshot.
+    monkeypatch.setattr(observations,'SNAPSHOTS_PER_PRINCIPAL',32)
+    with db.transaction() as conn:
+        size=conn.scalar(text('SELECT max(byte_size) FROM query_snapshots'))
+    monkeypatch.setattr(observations,'SNAPSHOT_BYTES_PER_PRINCIPAL',size+size//2)
+    response=client.get('/api/v1/observations',params={**params,'standard_name':'gpu_power_watts','limit':1},headers=admin)
+    assert response.status_code==200,response.text
+    with db.transaction() as conn:
+        assert conn.scalar(text('SELECT count(*) FROM query_snapshots'))==1
 
 
 def test_filter_escaping_grouping_and_cardinality(observation_api,monkeypatch):

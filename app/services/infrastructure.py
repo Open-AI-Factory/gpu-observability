@@ -69,6 +69,10 @@ def is_gpu_resource(resource: str) -> bool:
     return resource.startswith(("nvidia.com/", "nvidia_com_", "amd.com/", "amd_com_"))
 
 
+# Host fingerprint and patch levels of a node shared with other tenants; cluster-wide (admin) reads keep them.
+TENANT_HIDDEN_NODE_FIELDS = ("os_image", "kernel_version", "container_runtime_version", "kubelet_version", "system_uuid")
+
+
 def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
     metadata = defaultdict(list)
     names = set()
@@ -159,6 +163,8 @@ def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
             "kubelet_version": info("kubelet_version", "kubeletVersion"), "system_uuid": info("system_uuid", "systemUUID"),
             "architecture": node_info.get("architecture") or unique(r.get("machine") for r in uname if r.get("machine")),
         }
+        hidden = TENANT_HIDDEN_NODE_FIELDS if service.tenant_scoped else ()
+        fields.update(dict.fromkeys(hidden))
         record = {
             "cluster_uid": cluster_uid(), "node_name": name, **fields, "conditions": conditions,
             "unschedulable": unschedulable, **resources, "has_gpu": has_gpu, "gpu_count": gpu_count,
@@ -171,7 +177,8 @@ def node_records(service: GPUService, snapshot: Snapshot) -> list[dict]:
             "source": "kubernetes" if watch else "kube-state-metrics", "as_of": iso(snapshot.observed_at),
             "observed_at": iso(snapshot.observed_at),
             "source_freshness": {"observed_at": iso(min((r["value"][0] for r in rows), default=snapshot.observed_at)), "stale": snapshot.stale},
-            "field_quality": {key: field_quality(value, "not_instrumented" if key == "node_uid" else "not_exposed") for key, value in fields.items()},
+            "field_quality": {key: field_quality(value, "disabled_by_policy" if key in hidden else "not_instrumented" if key == "node_uid" else "not_exposed")
+                              for key, value in fields.items()},
             "reason_codes": sorted(reasons),
         }
         record["field_quality"].update(gpu_count=field_quality(gpu_count), conditions=field_quality(conditions if conditions else None), allocatable=field_quality(resources["allocatable"] or None), capacity=field_quality(resources["capacity"] or None))

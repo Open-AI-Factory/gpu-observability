@@ -99,7 +99,7 @@ def test_hot_path_ranks_self_samples():
         hot_path({'names': ['a'], 'numTicks': 1, 'levels': [[0, 1, 1]]})
 
 
-def test_session_lifecycle_labels_limits_and_history(profile_api):
+def test_session_lifecycle_labels_limits_and_history(profile_api, audit_log):
     client, admin, viewer, save, database, now, kube, running, pyro = profile_api
     wid = train(save, running)
     body = {'workload_id': wid, 'mode': 'diagnostic', 'trigger_source': 'user_api', 'signal_allowlist': ['gpu_sm_active_ratio']}
@@ -135,6 +135,13 @@ def test_session_lifecycle_labels_limits_and_history(profile_api):
     assert client.get(f'/api/v1/workloads/{wid}/status', headers=admin).json()['data']['status'] == 'Running'
     timeline = client.get(f'/api/v1/workloads/{wid}/timeline', params={**window(datetime.now(timezone.utc)), 'signals': 'session'}, headers=admin).json()
     assert [(i['payload']['transition'], i['payload']['stop_reason']) for i in timeline['data']] == [('requested', None), ('active', None), ('stopped', 'user_request')]
+    # Collection changes leave an audit trail: who asked, for which session, and every Pod label change.
+    trail = [e for e in audit_log if e['event'].startswith('profile_session.')]
+    assert [(e['event'], e['outcome'], e.get('action')) for e in trail] == [
+        ('profile_session.create', 'success', None), ('profile_session.labels', 'success', 'apply'),
+        ('profile_session.create', 'replayed', None), ('profile_session.stop', 'success', None),
+        ('profile_session.labels', 'success', 'remove'), ('profile_session.stop', 'success', None)]
+    assert {e['session_id'] for e in trail} == {sid} and trail[0]['sub'] == 'admin' and trail[1]['pods'] == ['train-0']
 
 
 def test_stop_during_actuation_still_restores_labels(profile_api):
@@ -177,6 +184,42 @@ def test_session_ttl_finished_target_and_prior_labels(profile_api):
          status={'phase': 'Running'}, deleted=True)
     finished = client.get(f"/api/v1/profile-sessions/{created['data']['profiling_session_id']}", headers=admin).json()['data']
     assert finished['state'] == 'completed' and finished['stop_reason'] == 'workload_finished'
+
+
+def test_one_namespace_cannot_hold_every_cluster_slot(profile_api, monkeypatch):
+    client, admin, viewer, save, database, now, kube, running, _ = profile_api
+    first, second = train(save, running), train(save, running, 'other', 'node-b')
+    body = {'mode': 'detailed', 'trigger_source': 'aiops'}
+    assert client.post('/api/v1/profile-sessions', json={**body, 'workload_id': first}, headers=admin).status_code == 201
+    # Cluster (2) and node (1 per node) limits allow this one; the namespace limit does not.
+    limited = client.post('/api/v1/profile-sessions', json={**body, 'workload_id': second}, headers=admin)
+    assert limited.status_code == 429 and limited.json()['details'] == {'scope': 'namespace', 'limit': 1}
+    monkeypatch.setattr(settings, 'PROFILE_MAX_SESSIONS_PER_NAMESPACE', 2)
+    assert client.post('/api/v1/profile-sessions', json={**body, 'workload_id': second}, headers=admin).status_code == 201
+
+
+def test_session_list_filters_paging_and_tenant_visibility(profile_api):
+    client, admin, viewer, save, database, now, kube, running, _ = profile_api
+    session = client.post('/api/v1/profile-sessions', json={'workload_id': train(save, running), 'mode': 'detailed', 'trigger_source': 'aiops'},
+                          headers=admin).json()['data']
+    sid, target = session['profiling_session_id'], session['target']
+
+    def listed(headers, **params):
+        body = client.get('/api/v1/profile-sessions', params=params, headers=headers).json()
+        return body['meta']['total'], [row['profiling_session_id'] for row in body['data']]
+
+    every = {'workload_id': target['workload_id'], 'run_id': target['run_id'], 'state': 'active', 'mode': 'detailed', 'trigger_source': 'aiops'}
+    assert listed(admin) == listed(admin, **every) == (1, [sid])
+    for name, other in [('workload_id', 'other'), ('run_id', 'other'), ('state', 'stopped'), ('mode', 'diagnostic'), ('trigger_source', 'user_api')]:
+        assert listed(admin, **{**every, name: other}) == (0, []), name
+    assert listed(admin, page=2, limit=1) == (1, [])  # an empty page still reports the total
+    # The fixture grants viewer ns-a from a day before the session.
+    assert listed(viewer, **every) == (1, [sid]) and client.get(f'/api/v1/profile-sessions/{sid}', headers=viewer).status_code == 200
+    # A grant that starts after the session was created does not reveal it.
+    with database.transaction() as connection:
+        connection.execute(text("UPDATE tenant_bindings SET valid_time=tstzrange(now(),NULL,'[)') WHERE binding_id='grant'"))
+    assert listed(viewer) == (0, [])
+    assert client.get(f'/api/v1/profile-sessions/{sid}', headers=viewer).json()['code'] == 'TENANT_ACCESS_DENIED'
 
 
 def test_session_admission_rejects_wrong_targets_and_scope(profile_api, monkeypatch):

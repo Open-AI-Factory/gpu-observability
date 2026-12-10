@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 from uuid import uuid4
 
@@ -17,6 +19,18 @@ from app.repositories.database import Database
 def pytest_sessionstart(session):
     if os.getenv('CI', '').lower() in {'1','true'} and not os.getenv('OBS_TEST_DATABASE_URL'):
         raise pytest.UsageError('CI requires OBS_TEST_DATABASE_URL; PostgreSQL checks must not be skipped')
+
+
+@pytest.fixture
+def audit_log():
+    """Parsed obs.audit events emitted during the test."""
+    events = []
+    handler = logging.Handler()
+    handler.emit = lambda record: events.append(json.loads(record.getMessage()))
+    logger = logging.getLogger("obs.audit")
+    logger.addHandler(handler)
+    yield events
+    logger.removeHandler(handler)
 
 
 @pytest.fixture

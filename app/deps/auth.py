@@ -10,9 +10,10 @@ import time
 import math
 from threading import Lock
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.openapi.models import OAuthFlowClientCredentials
 from fastapi.security import OAuth2AuthorizationCodeBearer, OAuth2PasswordBearer
 from joserfc import jwt
@@ -68,6 +69,10 @@ def check_startup() -> None:
         if not all((settings.OIDC_ISSUER, settings.OIDC_AUDIENCE, settings.OIDC_JWKS_URL)):
             raise RuntimeError("OBS_AUTH_MODE=oidc (the default) needs OBS_OIDC_ISSUER and OBS_OIDC_AUDIENCE; "
                                "use OBS_AUTH_MODE=dev only for local development")
+        jwks = urlsplit(settings.OIDC_JWKS_URL)
+        # Signing keys fetched over plain HTTP could be swapped in transit; loopback never leaves the host.
+        if jwks.scheme != "https" and not (jwks.scheme == "http" and jwks.hostname in {"localhost", "127.0.0.1", "::1"}):
+            raise RuntimeError("OBS_OIDC_JWKS_URL (or OBS_OIDC_ISSUER) must use https")
     else:
         raise RuntimeError("OBS_AUTH_MODE must be oidc or dev")
 
@@ -144,14 +149,14 @@ def _decode(token: str) -> dict[str, Any]:
 
 def _scopes_from(claims: dict[str, Any]) -> set[str]:
     scopes = set((claims.get("scope") or "").split())
-    if settings.AUTH_MODE == "oidc":
-        # Optional client scopes can be requested by any user; obs.admin is granted only through roles.
-        scopes.discard("obs.admin")
-    roles = list((claims.get("realm_access") or {}).get("roles") or [])
+    realm_roles = set((claims.get("realm_access") or {}).get("roles") or [])
     client = (claims.get("resource_access") or {}).get(settings.OIDC_CLIENT_ID) or {}
-    roles += list(client.get("roles") or [])
-    scopes |= set(roles)
-    return scopes & SCOPES.keys()
+    if settings.AUTH_MODE == "oidc":
+        # Optional client scopes can be requested by any user, and realm roles are shared by every client of the realm:
+        # obs.admin is granted only through this API's own client role.
+        scopes.discard("obs.admin")
+        realm_roles.discard("obs.admin")
+    return (scopes | realm_roles | set(client.get("roles") or [])) & SCOPES.keys()
 
 
 def principal_from_claims(claims: dict[str, Any]) -> Principal:
@@ -181,11 +186,13 @@ def principal_from_claims(claims: dict[str, Any]) -> Principal:
     )
 
 
-def get_principal(token: str = Depends(oauth2_scheme)) -> Principal:
+def get_principal(request: Request, token: str = Depends(oauth2_scheme)) -> Principal:
     try:
-        return principal_from_claims(_decode(token))
+        principal = principal_from_claims(_decode(token))
     except (ValueError, TypeError) as exc:
         raise ApiError(401, "INVALID_TOKEN", "invalid token claims", headers={"WWW-Authenticate": "Bearer"}) from exc
+    request.state.principal = principal  # read by the access audit line
+    return principal
 
 
 def require(*scopes: str):

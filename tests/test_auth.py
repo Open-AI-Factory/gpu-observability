@@ -34,6 +34,8 @@ RANDOM_KEY = secrets.token_urlsafe(32)
     ("dev", RANDOM_KEY, "", None),
     ("oidc", "", "", "OBS_OIDC_ISSUER"),
     ("oidc", "", "https://issuer.example/realm", None),
+    ("oidc", "", "http://issuer.example/realm", "must use https"),  # JWKS over plain HTTP could be swapped in transit
+    ("oidc", "", "http://127.0.0.1:8080/realms/local", None),  # loopback stays on the host
     ("typo", RANDOM_KEY, "https://issuer.example/realm", "OBS_AUTH_MODE"),
 ])
 def test_startup_fails_closed_on_unsafe_auth_settings(monkeypatch, mode, secret, issuer, error):
@@ -110,6 +112,47 @@ def test_bad_password_is_401():
     assert r.json()["code"] == "INVALID_CREDENTIALS"
 
 
+def test_repeated_login_failures_are_throttled_per_username(monkeypatch):
+    from app.routers import auth as auth_router
+    monkeypatch.setattr(auth_router, "_failures", {})
+    attempt = lambda user, password: client.post("/api/v1/auth/token", data={"username": user, "password": password})
+    assert [attempt("viewer", "wrong").status_code for _ in range(5)] == [401] * 5
+    locked = attempt("viewer", "viewer")  # even the right password waits
+    assert locked.status_code == 429 and locked.json()["code"] == "RATE_LIMITED" and 1 <= int(locked.headers["Retry-After"]) <= 300
+    assert attempt("admin", "admin").status_code == 200  # other accounts are not affected
+    auth_router._failures["viewer"] = [t - 301 for t in auth_router._failures["viewer"]]
+    assert attempt("viewer", "viewer").status_code == 200 and "viewer" not in auth_router._failures
+    # Random names cannot grow the table: once full, new names wait.
+    monkeypatch.setattr(auth_router, "LOGIN_TRACKED_NAMES", 2)
+    assert [attempt(name, "x").status_code for name in ("n1", "n2", "n3")] == [401, 401, 429]
+
+
+def test_audit_log_records_logins_access_and_denials(audit_log, monkeypatch):
+    from app.routers import auth as auth_router
+    monkeypatch.setattr(auth_router, "_failures", {})
+    client.post("/api/v1/auth/token", data={"username": "viewer", "password": "not-the-password"},
+                headers={"X-GPUORC-Correlation-Id": "audit-1"})
+    viewer = login("viewer", "viewer")
+    client.get("/api/v1/auth/me", headers=bearer(viewer))
+    client.get("/api/v1/auth/me", headers=bearer(viewer[:-2] + "xx"))
+    client.post("/api/v1/profile-sessions", json={"workload_id": "w", "mode": "detailed", "trigger_source": "user_api"}, headers=bearer(viewer))
+    client.get("/healthz")  # operational routes stay out of the access trail
+    logins = [e for e in audit_log if e["event"] == "auth.login"]
+    assert [(e["outcome"], e["username"]) for e in logins] == [("failure", "viewer"), ("success", "viewer")]
+    assert logins[0]["correlation_id"] == "audit-1" and logins[0]["client_ip"] and logins[1]["sub"] == "viewer"
+    access = [(e["method"], e["path"], e["status"], e["outcome"], e.get("sub"), e.get("code"), e.get("reason"))
+              for e in audit_log if e["event"] == "api.access"]
+    assert access == [
+        ("POST", "/api/v1/auth/token", 401, "denied", None, "INVALID_CREDENTIALS", None),
+        ("POST", "/api/v1/auth/token", 200, "success", None, None, None),
+        ("GET", "/api/v1/auth/me", 200, "success", "viewer", None, None),
+        ("GET", "/api/v1/auth/me", 401, "denied", None, "INVALID_TOKEN", "BadSignatureError"),
+        ("POST", "/api/v1/profile-sessions", 403, "denied", "viewer", "INSUFFICIENT_SCOPE", None),
+    ]
+    # Credentials and tokens never reach the audit trail.
+    assert not any(secret in json.dumps(audit_log) for secret in ("not-the-password", viewer, viewer[:-2]))
+
+
 def test_swagger_style_token_request():
     # Swagger UI posts grant_type/client_id along with the credentials
     r = client.post(
@@ -183,12 +226,21 @@ def test_client_roles_do_not_cross_audiences():
     assert principal.scopes == {"obs.read", "obs.profile.upload"}
 
 
-def test_oidc_admin_comes_only_from_roles(monkeypatch):
+def test_oidc_admin_comes_only_from_this_client_role(monkeypatch):
     monkeypatch.setattr(settings, "AUTH_MODE", "oidc")
     requested = auth.principal_from_claims(signed_claims(scope="openid obs.read obs.admin"))
     assert requested.scopes == {"obs.read"}
-    granted = auth.principal_from_claims(signed_claims(realm_access={"roles": ["obs.admin"]}))
+    # Realm roles are shared by every client of the realm; another application's role name must not grant admin.
+    realm = auth.principal_from_claims(signed_claims(realm_access={"roles": ["obs.admin", "obs.profile.write"]}))
+    assert realm.scopes == {"obs.read", "obs.profile.write"}
+    granted = auth.principal_from_claims(signed_claims(resource_access={settings.OIDC_CLIENT_ID: {"roles": ["obs.admin"]}}))
     assert "obs.admin" in granted.scopes
+
+
+def test_dev_token_lifetime_is_capped():
+    code = "import json\ntry:\n    import app.settings\n    print(json.dumps({'error': None}))\nexcept ValueError as exc:\n    print(json.dumps({'error': str(exc)}))"
+    assert "OBS_TOKEN_TTL_SECONDS" in run_app({"OBS_TOKEN_TTL_SECONDS": "86400"}, code)["error"]
+    assert run_app({"OBS_TOKEN_TTL_SECONDS": "3600"}, code)["error"] is None
 
 
 @pytest.mark.parametrize("scope,path,body", [

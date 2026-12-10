@@ -88,11 +88,15 @@ def admit(connection, values: dict, nodes: set[str], now: datetime) -> tuple[dic
             if existing['request'] != json.loads(values['request']):
                 raise ApiError(409, 'IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was used with a different request')
             return dict(existing), True
-    open_rows = [dict(r) for r in connection.execute(text('''SELECT session_id,node_names,expires_at FROM profile_sessions
+    open_rows = [dict(r) for r in connection.execute(text('''SELECT session_id,namespace_uid,node_names,expires_at FROM profile_sessions
         WHERE cluster_uid=:cluster AND state IN ('requested','active') AND expires_at>:now'''), {'cluster': cluster, 'now': now}).mappings()]
     if len(open_rows) >= settings.PROFILE_MAX_SESSIONS_PER_CLUSTER:
         raise ApiError(429, 'SESSION_LIMIT_EXCEEDED', 'cluster profile session limit reached',
                        {'scope': 'cluster', 'limit': settings.PROFILE_MAX_SESSIONS_PER_CLUSTER}, {'Retry-After': retry_after(open_rows, now)})
+    same_namespace = [r for r in open_rows if r['namespace_uid'] == values['namespace']]
+    if len(same_namespace) >= settings.PROFILE_MAX_SESSIONS_PER_NAMESPACE:
+        raise ApiError(429, 'SESSION_LIMIT_EXCEEDED', 'namespace profile session limit reached',
+                       {'scope': 'namespace', 'limit': settings.PROFILE_MAX_SESSIONS_PER_NAMESPACE}, {'Retry-After': retry_after(same_namespace, now)})
     busy = sorted(node for node in nodes if sum(node in r['node_names'] for r in open_rows) >= settings.PROFILE_MAX_SESSIONS_PER_NODE)
     if busy:
         conflicts = [r for r in open_rows if set(r['node_names']) & set(busy)]
@@ -152,17 +156,32 @@ def reconcile(connection, now: datetime, limit: int = 100) -> list[dict]:
         ORDER BY updated_at LIMIT :limit FOR UPDATE SKIP LOCKED'''), {'cluster': cluster_uid(), 'limit': limit}).mappings()]
 
 
-def visible(access) -> tuple[str, dict]:
-    if access.admin:
-        return '', {}
-    return ''' AND EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS g(namespace_uid text,valid_from timestamptz)
-        WHERE g.namespace_uid=profile_sessions.namespace_uid AND g.valid_from<=profile_sessions.created_at)''', {'grants': grants_json(access)}
+# Fixed SQL only: tenant visibility and optional filters are parameters, never concatenated text.
+# A tenant sees a session when one of its grants covers the namespace from before the session was created.
+SESSION_BY_ID = text('''SELECT * FROM profile_sessions s WHERE s.cluster_uid=:cluster AND s.session_id=:id
+    AND (CAST(:admin AS boolean) OR EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS g(namespace_uid text,valid_from timestamptz)
+        WHERE g.namespace_uid=s.namespace_uid AND g.valid_from<=s.created_at))''')
+# One statement so the count and the page share the same WHERE; the LEFT JOIN keeps the count when the page is empty.
+SESSION_PAGE = text('''WITH matched AS (SELECT * FROM profile_sessions s WHERE s.cluster_uid=:cluster
+        AND s.created_at<=:end AND coalesce(s.ended_at,s.expires_at)>=:start
+        AND (CAST(:workload_id AS text) IS NULL OR s.workload_id=:workload_id)
+        AND (CAST(:run_id AS text) IS NULL OR s.run_id=:run_id)
+        AND (CAST(:state AS text) IS NULL OR s.state=:state)
+        AND (CAST(:mode AS text) IS NULL OR s.mode=:mode)
+        AND (CAST(:trigger_source AS text) IS NULL OR s.trigger_source=:trigger_source)
+        AND (CAST(:admin AS boolean) OR EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(:grants AS jsonb)) AS g(namespace_uid text,valid_from timestamptz)
+            WHERE g.namespace_uid=s.namespace_uid AND g.valid_from<=s.created_at)))
+    SELECT total.n AS total_count,page.* FROM (SELECT count(*) AS n FROM matched) total
+    LEFT JOIN LATERAL (SELECT * FROM matched ORDER BY created_at DESC,session_id LIMIT :limit OFFSET :offset) page ON true
+    ORDER BY page.created_at DESC,page.session_id''')
+
+
+def scope_params(access) -> dict:
+    return {'cluster': cluster_uid(), 'admin': access.admin, 'grants': '[]' if access.admin else grants_json(access)}
 
 
 def get(connection, access, session_id: str) -> dict:
-    clause, params = visible(access)
-    row = connection.execute(text('SELECT * FROM profile_sessions WHERE cluster_uid=:cluster AND session_id=:id' + clause),
-                             {'cluster': cluster_uid(), 'id': session_id, **params}).mappings().first()
+    row = connection.execute(SESSION_BY_ID, {**scope_params(access), 'id': session_id}).mappings().first()
     if not row:
         raise ApiError(404 if access.admin else 403, 'PROFILE_SESSION_NOT_FOUND' if access.admin else 'TENANT_ACCESS_DENIED',
                        'profile session is not available in this scope')
@@ -170,18 +189,12 @@ def get(connection, access, session_id: str) -> dict:
 
 
 def records(connection, access, filters: dict, window, paging) -> tuple[list[dict], int]:
-    clause, params = visible(access)
-    where = ['cluster_uid=:cluster', 'created_at<=:end', 'coalesce(ended_at,expires_at)>=:start']
-    for name in ('workload_id', 'run_id', 'state', 'mode', 'trigger_source'):
-        if filters.get(name) is not None:
-            where.append(f'{name}=:{name}')
-            params[name] = filters[name]
-    params.update(cluster=cluster_uid(), start=window.start, end=window.end)
-    sql = ' FROM profile_sessions WHERE ' + ' AND '.join(where) + clause
-    total = connection.scalar(text('SELECT count(*)' + sql), params)
-    rows = connection.execute(text('SELECT *' + sql + ' ORDER BY created_at DESC,session_id LIMIT :limit OFFSET :offset'),
-                              {**params, 'limit': paging.limit, 'offset': (paging.page - 1) * paging.limit}).mappings().all()
-    return [dict(r) for r in rows], total
+    params = {**scope_params(access), 'start': window.start, 'end': window.end, 'limit': paging.limit,
+              'offset': (paging.page - 1) * paging.limit,
+              **{name: filters.get(name) for name in ('workload_id', 'run_id', 'state', 'mode', 'trigger_source')}}
+    result = connection.execute(SESSION_PAGE, params).mappings().all()
+    rows = [{k: v for k, v in r.items() if k != 'total_count'} for r in result if r['session_id'] is not None]
+    return rows, result[0]['total_count']
 
 
 def open_for_runs(connection, run_ids: list[str], now: datetime) -> dict[str, dict]:

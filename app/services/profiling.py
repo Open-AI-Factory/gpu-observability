@@ -15,6 +15,7 @@ import httpx
 from kubernetes_asyncio.client.exceptions import ApiException
 
 from app import settings
+from app.audit import audit
 from app.adapters.http import get_json
 from app.adapters.kube import db_call
 from app.repositories import profile_sessions as ledger
@@ -60,8 +61,12 @@ class ProfileController:
         except (ApiException, ValueError, httpx.HTTPError, asyncio.TimeoutError, OSError) as exc:
             log.warning('profile session %s actuation failed (%s)', session_id, type(exc).__name__)
             remaining = await self.remove(session_id, namespace, applied)
+            audit('profile_session.labels', 'failure', action='apply', session_id=session_id, namespace=namespace,
+                  pods=[t['name'] for t in targets], left_labeled=[t['name'] for t in remaining], error=type(exc).__name__)
             return 'failed', {'mode': 'pod_label', 'state': 'removal_failed' if remaining else 'failed', 'namespace': namespace,
                               'pods': remaining, 'error': type(exc).__name__}, []
+        audit('profile_session.labels', 'success', action='apply', session_id=session_id, namespace=namespace,
+              pods=[t['name'] for t in applied], labels=sorted(labels))
         return 'active', {'mode': 'pod_label', 'state': 'applied', 'namespace': namespace, 'pods': applied,
                           'labels': sorted(labels), 'applied_at': datetime.now(timezone.utc).isoformat()}, []
 
@@ -88,6 +93,9 @@ class ProfileController:
         if not self.enabled or actuation.get('state') not in {'applied', 'removal_failed'}:
             return
         remaining = await self.remove(row['session_id'], actuation['namespace'], actuation.get('pods', []))
+        audit('profile_session.labels', 'failure' if remaining else 'success', action='remove', session_id=row['session_id'],
+              namespace=actuation['namespace'], pods=[t['name'] for t in actuation.get('pods', [])],
+              left_labeled=[t['name'] for t in remaining])
         update = {'state': 'removal_failed', 'pods': remaining} if remaining else \
             {'state': 'removed', 'removed_at': datetime.now(timezone.utc).isoformat()}
         await db_call(self._update, row['session_id'], update)
