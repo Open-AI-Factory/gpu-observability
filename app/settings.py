@@ -76,10 +76,14 @@ CURSOR_LIMIT_DEFAULT = int(os.getenv("OBS_CURSOR_LIMIT_DEFAULT", "100"))
 CURSOR_SECRET = os.getenv("OBS_CURSOR_SECRET", "")
 
 # --- auth ----------------------------------------------------------------------
-# dev  : this service issues HS256 tokens for OBS_DEV_USERS (prototype only).
+# dev  : this service issues HS256 tokens for OBS_DEV_USERS (local development only; must be set explicitly).
 # oidc : tokens come directly from Keycloak; this API only verifies its JWKS (RS256).
-AUTH_MODE = os.getenv("OBS_AUTH_MODE", "dev").lower()
+# Unset or empty means production: oidc. Startup refuses an unknown mode or incomplete settings (deps/auth.py).
+AUTH_MODE = (os.getenv("OBS_AUTH_MODE") or "oidc").strip().lower()
 TOKEN_TTL_SECONDS = int(os.getenv("OBS_TOKEN_TTL_SECONDS", "3600"))
+# Swagger UI, ReDoc and /openapi.json: on in dev mode, otherwise only with OBS_API_DOCS=true.
+# The contract stays available offline: python -m app.components openapi <component>.
+API_DOCS = (os.getenv("OBS_API_DOCS") or ("true" if AUTH_MODE == "dev" else "false")).strip().lower() == "true"
 
 # No defaults: dev mode refuses to start without a unique secret (>= 32 bytes), and has no accounts unless set.
 DEV_JWT_SECRET = os.getenv("OBS_JWT_SECRET", "")

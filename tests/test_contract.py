@@ -114,7 +114,7 @@ with TestClient(app) as client:
     print(json.dumps({'paths': list(schema['paths']), 'schemes': schema['components']['securitySchemes'],
                       'init': app.swagger_ui_init_oauth, 'status': response.status_code, 'error': response.json()['code']}))
 """
-    env = {**os.environ, "OBS_AUTH_MODE": "oidc", "OBS_OIDC_ISSUER": "https://issuer.example/realm",
+    env = {**os.environ, "OBS_AUTH_MODE": "oidc", "OBS_OIDC_ISSUER": "https://issuer.example/realm", "OBS_API_DOCS": "true",
            "OBS_OIDC_TOKEN_URL": "https://issuer.example/token", "OBS_OIDC_AUTHORIZATION_URL": "https://issuer.example/auth",
            "OBS_KUBE_API_URL": ""}
     data = json.loads(subprocess.check_output([sys.executable, "-c", code], env=env, text=True))

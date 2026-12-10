@@ -5,6 +5,7 @@ security scheme. Local dev login and OIDC Authorization Code + PKCE are separate
 JWT library: joserfc (successor of the deprecated authlib.jose).
 """
 
+import re
 import time
 import math
 from threading import Lock
@@ -43,13 +44,32 @@ _jwks_cache: dict[str, Any] = {"keys": None, "url": None, "fetched_at": 0.0, "at
 _jwks_lock = Lock()
 
 
+# Example text that ends up in copied configs; a random key never matches this.
+PLACEHOLDER_SECRET = re.compile(r"change.?me|example|placeholder|^<.*>$|^\$\{.*\}$|^(secret|password|admin|test|dev)$", re.I)
+
+
 def dev_key() -> OctKey:
-    if len(settings.DEV_JWT_SECRET.encode()) < settings.DEV_JWT_SECRET_MIN_BYTES:
+    secret = settings.DEV_JWT_SECRET
+    if len(secret.encode()) < settings.DEV_JWT_SECRET_MIN_BYTES or PLACEHOLDER_SECRET.search(secret) or len(set(secret)) < 8:
+        # The message names the variable and the fix only; never the value.
         raise RuntimeError(
-            f"OBS_JWT_SECRET must be a unique value of at least {settings.DEV_JWT_SECRET_MIN_BYTES} bytes in dev mode; "
+            f"OBS_JWT_SECRET must be a random value of at least {settings.DEV_JWT_SECRET_MIN_BYTES} bytes "
+            "without example text or repeated characters in dev mode; "
             'generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))"'
         )
-    return OctKey.import_key(settings.DEV_JWT_SECRET)
+    return OctKey.import_key(secret)
+
+
+def check_startup() -> None:
+    """Fail closed before serving: unknown mode, dev without a strong key, or oidc without issuer/audience/JWKS."""
+    if settings.AUTH_MODE == "dev":
+        dev_key()
+    elif settings.AUTH_MODE == "oidc":
+        if not all((settings.OIDC_ISSUER, settings.OIDC_AUDIENCE, settings.OIDC_JWKS_URL)):
+            raise RuntimeError("OBS_AUTH_MODE=oidc (the default) needs OBS_OIDC_ISSUER and OBS_OIDC_AUDIENCE; "
+                               "use OBS_AUTH_MODE=dev only for local development")
+    else:
+        raise RuntimeError("OBS_AUTH_MODE must be oidc or dev")
 
 
 def _jwks(force: bool = False) -> KeySet:
