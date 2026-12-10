@@ -51,6 +51,8 @@ def not_implemented(feature: str) -> NoReturn:
 
 
 def _response(request: Request, status: int, code: str, message: str, details: dict[str, Any], headers: dict[str, str]) -> JSONResponse:
+    # The access audit line (correlation middleware) reports the code; "error" carries a token failure class name.
+    request.state.error = {"code": code, **({"reason": details["error"]} if isinstance(details.get("error"), str) else {})}
     body = ErrorBody(title=HTTPStatus(status).phrase, status=status, detail=message, instance=f"urn:uuid:{uuid4()}",
                      code=code, message=message, details=details, correlation_id=correlation_id_of(request))
     return JSONResponse(status_code=status, content=body.model_dump(), headers=headers, media_type="application/problem+json")

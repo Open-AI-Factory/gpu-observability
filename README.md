@@ -129,6 +129,13 @@ PostgreSQL 통합 테스트는 `OBS_TEST_DATABASE_URL`에 테스트 DB 소유자
 - gateway에서 prefix를 제거하면 `python -m app --root-path /obs`처럼 외부 prefix를 전달합니다.
 - 요청 본문은 `OBS_MAX_BODY_BYTES`(기본 64KiB)를 넘으면 인증과 본문 파싱 전에 `413 PAYLOAD_TOO_LARGE`로 거부합니다. gateway에도 같은 값 이하로 상한을 둡니다.
 - rate limit, CORS, 네트워크 접근 제어는 gateway 쪽에서 설정합니다.
+- 감사 로그는 stdout에 JSON 한 줄씩(`"type":"audit"`, logger `obs.audit`) 나옵니다. 로그 수집기로 중앙에 모으고, 감사 로그가 끊기면 경보를 냅니다.
+  - `api.access`: `/api/v1` 요청마다 시각, correlation id, 원 IP, method, 경로, query, issuer와 sub, 상태 코드, 결과(`success`, `denied`, `failure`), 거부 코드(`code`, 토큰 오류면 `reason`)
+  - `auth.login`: dev 로그인 성공, 실패, 제한(`throttled`)과 입력한 사용자 이름
+  - `profile_session.create`, `profile_session.stop`: 요청자, 세션 ID, namespace UID, 대상
+  - `profile_session.labels`: Pod 라벨 적용과 제거, 대상 Pod, 실패 시 남은 Pod
+  - 비밀번호, 토큰, 요청 헤더는 기록하지 않습니다.
+- 원 IP는 앱이 직접 받은 연결의 주소입니다. gateway 뒤에서는 `python -m app --forwarded-allow-ips <gateway IP>`로 신뢰할 프록시를 지정해야 `X-Forwarded-For`의 주소가 기록됩니다.
 
 ## 구조
 
@@ -137,7 +144,8 @@ app/
 ├─ main.py            FastAPI 앱과 HTTP, PostgreSQL, Kubernetes, 품질 cache 수명 관리
 ├─ settings.py        환경변수 설정
 ├─ components.py      경로별 구성 단위(monitoring, profiling, analysis, common)
-├─ middleware/        correlation id
+├─ audit.py           감사 로그(JSON 한 줄, stdout)
+├─ middleware/        correlation id, 요청 감사 로그, 본문 크기 상한
 ├─ deps/              인증, tenant 인가, 시간과 페이지 파라미터, 서명 cursor
 ├─ adapters/          TSDB, Loki, Kubernetes list/watch, 카탈로그 로더, topology snapshot
 ├─ data/              DCGM 메트릭 카탈로그

@@ -117,7 +117,8 @@ with TestClient(app) as client:
     env = {**os.environ, "OBS_AUTH_MODE": "oidc", "OBS_OIDC_ISSUER": "https://issuer.example/realm", "OBS_API_DOCS": "true",
            "OBS_OIDC_TOKEN_URL": "https://issuer.example/token", "OBS_OIDC_AUTHORIZATION_URL": "https://issuer.example/auth",
            "OBS_KUBE_API_URL": ""}
-    data = json.loads(subprocess.check_output([sys.executable, "-c", code], env=env, text=True))
+    # The last line is the probe result; audit lines on stdout come first.
+    data = json.loads(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip().splitlines()[-1])
     assert "/api/v1/auth/token" not in data["paths"] and data["status"] == 404 and data["error"] == "NOT_FOUND"
     flows = data["schemes"]["OAuth2AuthorizationCodeBearer"]["flows"]
     assert set(flows) == {"authorizationCode", "clientCredentials"}

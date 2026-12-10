@@ -127,6 +127,32 @@ def test_repeated_login_failures_are_throttled_per_username(monkeypatch):
     assert [attempt(name, "x").status_code for name in ("n1", "n2", "n3")] == [401, 401, 429]
 
 
+def test_audit_log_records_logins_access_and_denials(audit_log, monkeypatch):
+    from app.routers import auth as auth_router
+    monkeypatch.setattr(auth_router, "_failures", {})
+    client.post("/api/v1/auth/token", data={"username": "viewer", "password": "not-the-password"},
+                headers={"X-GPUORC-Correlation-Id": "audit-1"})
+    viewer = login("viewer", "viewer")
+    client.get("/api/v1/auth/me", headers=bearer(viewer))
+    client.get("/api/v1/auth/me", headers=bearer(viewer[:-2] + "xx"))
+    client.post("/api/v1/profile-sessions", json={"workload_id": "w", "mode": "detailed", "trigger_source": "user_api"}, headers=bearer(viewer))
+    client.get("/healthz")  # operational routes stay out of the access trail
+    logins = [e for e in audit_log if e["event"] == "auth.login"]
+    assert [(e["outcome"], e["username"]) for e in logins] == [("failure", "viewer"), ("success", "viewer")]
+    assert logins[0]["correlation_id"] == "audit-1" and logins[0]["client_ip"] and logins[1]["sub"] == "viewer"
+    access = [(e["method"], e["path"], e["status"], e["outcome"], e.get("sub"), e.get("code"), e.get("reason"))
+              for e in audit_log if e["event"] == "api.access"]
+    assert access == [
+        ("POST", "/api/v1/auth/token", 401, "denied", None, "INVALID_CREDENTIALS", None),
+        ("POST", "/api/v1/auth/token", 200, "success", None, None, None),
+        ("GET", "/api/v1/auth/me", 200, "success", "viewer", None, None),
+        ("GET", "/api/v1/auth/me", 401, "denied", None, "INVALID_TOKEN", "BadSignatureError"),
+        ("POST", "/api/v1/profile-sessions", 403, "denied", "viewer", "INSUFFICIENT_SCOPE", None),
+    ]
+    # Credentials and tokens never reach the audit trail.
+    assert not any(secret in json.dumps(audit_log) for secret in ("not-the-password", viewer, viewer[:-2]))
+
+
 def test_swagger_style_token_request():
     # Swagger UI posts grant_type/client_id along with the credentials
     r = client.post(

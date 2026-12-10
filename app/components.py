@@ -33,7 +33,7 @@ FILES = {
     'common': [
         'app/__init__.py', 'app/__main__.py', 'app/main.py', 'app/settings.py', 'app/components.py',
         'app/deps/__init__.py', 'app/deps/auth.py', 'app/deps/cursor.py', 'app/deps/params.py', 'app/deps/tenant.py',
-        'app/middleware/__init__.py', 'app/middleware/body_limit.py', 'app/middleware/correlation.py',
+        'app/middleware/__init__.py', 'app/middleware/body_limit.py', 'app/middleware/correlation.py', 'app/audit.py',
         'app/schemas/__init__.py', 'app/schemas/auth.py', 'app/schemas/envelope.py', 'app/schemas/errors.py', 'app/schemas/catalog.py',
         'app/adapters/__init__.py', 'app/adapters/http.py', 'app/adapters/tsdb.py', 'app/adapters/catalog.py', 'app/adapters/kube.py',
         'app/adapters/loki.py', 'app/data/nvidia-dcgm.v1.json',

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 
 from app import settings
 from app.adapters.catalog import load_catalog
+from app.audit import audit
 from app.deps.auth import require
 from app.deps.params import Page, TimeWindow, page, time_window
 from app.deps.tenant import Access, get_access
@@ -88,6 +89,8 @@ async def create_session(
         return row, replayed, workload['namespace'], [{'pod_uid': p['pod_uid'], 'name': p['name']} for p in pods]
 
     row, replayed, namespace, targets = await asyncio.to_thread(admit)
+    audit('profile_session.create', 'replayed' if replayed else 'success', request, principal, session_id=row['session_id'],
+          namespace_uid=row['namespace_uid'], run_id=row['run_id'], mode=row['mode'], pod_uids=row['pod_uids'])
     if replayed:
         response.status_code = 200
         return respond(row, request, reasons={'IDEMPOTENT_REPLAY'})
@@ -173,6 +176,7 @@ async def stop_session(session_id: str, request: Request, principal: Principal =
             return ledger.transition(connection, session_id, 'stopped', now, stop_reason='user_request') or row
 
     row = await asyncio.to_thread(stop)
+    audit('profile_session.stop', 'success', request, principal, session_id=session_id, namespace_uid=row['namespace_uid'], state=row['state'])
     await request.app.state.profiles.release(row)
     return respond(row, request)
 

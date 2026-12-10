@@ -10,11 +10,12 @@ import secrets
 from threading import Lock
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from joserfc import jwt
 
 from app import settings
+from app.audit import audit
 from app.deps.auth import SCOPES, dev_key, get_principal, validate_auth_mode
 from app.schemas.auth import Principal, Token
 from app.schemas.errors import ApiError
@@ -91,7 +92,7 @@ def _grant_scopes(user_scopes: set[str], requested: list[str]) -> set[str]:
 
 
 @dev_router.post("/token", response_model=Token, summary="로컬 개발 전용 로그인")
-def token(response: Response, form: OAuth2PasswordRequestForm = Depends()) -> Token:
+def token(request: Request, response: Response, form: OAuth2PasswordRequestForm = Depends()) -> Token:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     validate_auth_mode()
@@ -101,13 +102,17 @@ def token(response: Response, form: OAuth2PasswordRequestForm = Depends()) -> To
     now, name = time.time(), form.username[:128]
     wait = _login_retry_after(name, now)
     if wait is not None:
+        audit("auth.login", "throttled", request, username=name)
         raise ApiError(429, "RATE_LIMITED", "too many failed login attempts", headers={"Retry-After": str(wait)})
     user = _dev_users().get(form.username)
     ok = bool(user) and secrets.compare_digest(user[0].encode(), form.password.encode())
     _record_login(name, now, ok)
     if not ok:
+        audit("auth.login", "failure", request, username=name)
         raise ApiError(401, "INVALID_CREDENTIALS", "invalid username or password", headers={"WWW-Authenticate": "Bearer"})
-    return _issue_dev_token(form.username, _grant_scopes(user[1], form.scopes))
+    issued = _issue_dev_token(form.username, _grant_scopes(user[1], form.scopes))
+    audit("auth.login", "success", request, username=name, issuer=settings.DEV_ISSUER, sub=form.username, scope=issued.scope)
+    return issued
 
 
 @router.get("/me", response_model=Principal, summary="현재 토큰의 subject·scope")

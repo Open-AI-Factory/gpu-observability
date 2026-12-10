@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.openapi.models import OAuthFlowClientCredentials
 from fastapi.security import OAuth2AuthorizationCodeBearer, OAuth2PasswordBearer
 from joserfc import jwt
@@ -186,11 +186,13 @@ def principal_from_claims(claims: dict[str, Any]) -> Principal:
     )
 
 
-def get_principal(token: str = Depends(oauth2_scheme)) -> Principal:
+def get_principal(request: Request, token: str = Depends(oauth2_scheme)) -> Principal:
     try:
-        return principal_from_claims(_decode(token))
+        principal = principal_from_claims(_decode(token))
     except (ValueError, TypeError) as exc:
         raise ApiError(401, "INVALID_TOKEN", "invalid token claims", headers={"WWW-Authenticate": "Bearer"}) from exc
+    request.state.principal = principal  # read by the access audit line
+    return principal
 
 
 def require(*scopes: str):

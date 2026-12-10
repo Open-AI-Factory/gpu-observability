@@ -99,7 +99,7 @@ def test_hot_path_ranks_self_samples():
         hot_path({'names': ['a'], 'numTicks': 1, 'levels': [[0, 1, 1]]})
 
 
-def test_session_lifecycle_labels_limits_and_history(profile_api):
+def test_session_lifecycle_labels_limits_and_history(profile_api, audit_log):
     client, admin, viewer, save, database, now, kube, running, pyro = profile_api
     wid = train(save, running)
     body = {'workload_id': wid, 'mode': 'diagnostic', 'trigger_source': 'user_api', 'signal_allowlist': ['gpu_sm_active_ratio']}
@@ -135,6 +135,13 @@ def test_session_lifecycle_labels_limits_and_history(profile_api):
     assert client.get(f'/api/v1/workloads/{wid}/status', headers=admin).json()['data']['status'] == 'Running'
     timeline = client.get(f'/api/v1/workloads/{wid}/timeline', params={**window(datetime.now(timezone.utc)), 'signals': 'session'}, headers=admin).json()
     assert [(i['payload']['transition'], i['payload']['stop_reason']) for i in timeline['data']] == [('requested', None), ('active', None), ('stopped', 'user_request')]
+    # Collection changes leave an audit trail: who asked, for which session, and every Pod label change.
+    trail = [e for e in audit_log if e['event'].startswith('profile_session.')]
+    assert [(e['event'], e['outcome'], e.get('action')) for e in trail] == [
+        ('profile_session.create', 'success', None), ('profile_session.labels', 'success', 'apply'),
+        ('profile_session.create', 'replayed', None), ('profile_session.stop', 'success', None),
+        ('profile_session.labels', 'success', 'remove'), ('profile_session.stop', 'success', None)]
+    assert {e['session_id'] for e in trail} == {sid} and trail[0]['sub'] == 'admin' and trail[1]['pods'] == ['train-0']
 
 
 def test_stop_during_actuation_still_restores_labels(profile_api):
