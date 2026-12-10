@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from app import settings
 from app.main import app
+from app.repositories import profile_sessions as ledger
 from app.repositories.profile_sessions import new_session_id
 from app.repositories.workloads import NS_GPUORC
 from app.services.profiling import ProfileController, hot_path
@@ -134,6 +135,29 @@ def test_session_lifecycle_labels_limits_and_history(profile_api):
     assert client.get(f'/api/v1/workloads/{wid}/status', headers=admin).json()['data']['status'] == 'Running'
     timeline = client.get(f'/api/v1/workloads/{wid}/timeline', params={**window(datetime.now(timezone.utc)), 'signals': 'session'}, headers=admin).json()
     assert [(i['payload']['transition'], i['payload']['stop_reason']) for i in timeline['data']] == [('requested', None), ('active', None), ('stopped', 'user_request')]
+
+
+def test_stop_during_actuation_still_restores_labels(profile_api):
+    client, admin, viewer, save, database, now, kube, running, _ = profile_api
+    wid = train(save, running)
+    patch = kube.pod
+
+    async def stop_mid_apply(namespace, name, operations=None):
+        result = await patch(namespace, name, operations)
+        if operations and operations[-1]['op'] == 'add':  # the label patch, not a restore
+            # A concurrent :stop (or TTL expiry) lands after admission but before the actuation is recorded.
+            with database.transaction() as connection:
+                sid = connection.scalar(text("SELECT session_id FROM profile_sessions WHERE state='requested'"))
+                ledger.transition(connection, sid, 'stopped', datetime.now(timezone.utc), stop_reason='user_request')
+        return result
+
+    kube.pod = stop_mid_apply
+    created = client.post('/api/v1/profile-sessions', json={'workload_id': wid, 'mode': 'detailed', 'trigger_source': 'user_api'}, headers=admin)
+    assert created.status_code == 201, created.text
+    sid = created.json()['data']['profiling_session_id']
+    assert created.json()['data']['state'] == 'stopped'
+    assert kube.pods[('alpha', 'train-0')]['labels'] == {'app': 'train'}
+    assert client.get(f'/api/v1/profile-sessions/{sid}', headers=admin).json()['data']['actuation']['state'] == 'removed'
 
 
 def test_session_ttl_finished_target_and_prior_labels(profile_api):
